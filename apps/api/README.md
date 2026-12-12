@@ -16,8 +16,26 @@ From `apps/api`:
 
 ```bash
 uv sync                 # creates .venv and installs locked dependencies
-cp .env.example .env    # optional: override default settings
+cp .env.example .env    # then fill in your API keys
 ```
+
+## Configuration
+
+Settings are read from environment variables or `apps/api/.env` (see `.env.example`).
+
+| Variable | Required | Default | Purpose |
+| --- | --- | --- | --- |
+| `CORS_ORIGINS` | No | `http://localhost:3000` | Comma-separated frontend origins allowed to call the API |
+| `GEOAPIFY_API_KEY` | For city search / generation | — | Geoapify free-plan key |
+| `GEMINI_API_KEY` | For generation | — | Gemini free-tier key |
+| `GEMINI_MODEL` | No | `gemini-2.5-flash` | Gemini model name |
+| `GEOAPIFY_TIMEOUT_SECONDS` / `GEMINI_TIMEOUT_SECONDS` | No | `10` / `30` | Provider call timeouts |
+| `ENVIRONMENT`, `DEBUG`, `APP_NAME` | No | `local`, `false`, … | General app settings |
+
+- The app starts without API keys (useful for tests and CI) and logs a warning. Endpoints that need a missing key return `500` with code `configuration_error` naming the variable.
+- Keys are stored as secrets: they never appear in logs, `repr`, or responses. They live only in the backend — never put them in frontend (`NEXT_PUBLIC_*`) variables.
+- `.env` is git-ignored; only `.env.example` is committed.
+- Tests ignore your local `.env` and never call real providers.
 
 ## Run locally
 
