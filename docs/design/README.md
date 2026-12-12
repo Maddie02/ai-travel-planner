@@ -6,7 +6,8 @@ Screenshots from the [UX Pilot design](https://uxpilot.ai/s/2ba626edb6c68132a3f0
 
 | File | Screen | Used by |
 | --- | --- | --- |
-| `01-landing.webp` | Landing page | #45, #43 |
+| `01-landing.webp` | Landing page – hero | #45, #43 |
+| `01b-landing-below-fold.png` | Landing page – how it works, example itinerary, footer | #45 |
 | `02-wizard-destination.webp` | Wizard Step 1 – destination | #46 |
 | `03-generation-loading.webp` | Generation loading (without the % and counters) | #48 |
 | `04-itinerary-desktop.webp` | Itinerary, desktop | #49, #50, #43 |
