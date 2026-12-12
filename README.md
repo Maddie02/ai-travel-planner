@@ -9,7 +9,7 @@ displays the plan on an interactive MapLibre map.
 The LLM only chooses among real places returned by Geoapify — it never invents
 locations, coordinates, or travel times.
 
-> **Status:** Early setup. The FastAPI backend is scaffolded (see `apps/api/README.md`); the frontend is not yet scaffolded.
+> **Status:** Early setup. Backend and frontend are scaffolded (see `apps/api/README.md` and `apps/web/README.md`); features are being built.
 
 ## Tech Stack
 
@@ -47,4 +47,4 @@ Read in this order:
 ## Getting Started
 
 - Backend: see [`apps/api/README.md`](apps/api/README.md).
-- Frontend: setup instructions will be added once it is scaffolded.
+- Frontend: see [`apps/web/README.md`](apps/web/README.md).
