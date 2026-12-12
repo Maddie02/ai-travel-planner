@@ -68,9 +68,3 @@ env/
 .coverage
 .coverage.*
 htmlcov/
-
-# ===========================
-# Supabase (local dev)
-# ===========================
-supabase/.branches/
-supabase/.temp/
