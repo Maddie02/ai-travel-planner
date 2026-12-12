@@ -54,10 +54,12 @@ uvicorn app.main:app --reload
 - Health check: http://localhost:8000/health
 - OpenAPI docs: http://localhost:8000/docs
 
-## Run tests
+## Lint, format, and test
 
 ```bash
-uv run pytest
+uv run ruff check .     # lint (add --fix to auto-fix)
+uv run ruff format .    # format
+uv run pytest           # tests (no real API calls, no keys needed)
 ```
 
 ## Project structure
