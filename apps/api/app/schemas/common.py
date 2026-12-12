@@ -1,5 +1,5 @@
 """Shared types for the trip API contract (see docs/AI_PLANNING_ARCHITECTURE.md)."""
-§
+
 from enum import StrEnum
 from typing import Annotated
 
