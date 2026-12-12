@@ -2,8 +2,8 @@
 
 Python + FastAPI backend for the AI Travel Planner.
 
-Generates itineraries with the Gemini API, fetches places from Geoapify,
-and persists data in Supabase (PostgreSQL).
+Generates itineraries with the Gemini API using real places and routes from
+Geoapify. No database for the MVP (see `docs/AI_PLANNING_ARCHITECTURE.md`).
 
 ## Requirements
 

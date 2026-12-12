@@ -1,21 +1,28 @@
 # AI Travel Planner
 
-An AI-powered travel planner that generates personalized trip itineraries.
-Users describe their destination, dates, and preferences; the app uses
-Google Gemini to build a day-by-day plan, enriches it with real places from
-Geoapify, and displays everything on an interactive MapLibre map.
+An AI-powered city trip planner that generates personalized, day-by-day
+itineraries for a single city (1–5 days). Users choose a city, dates, and
+preferences; the backend fetches real places from Geoapify, asks Google Gemini
+to select and group them into days, estimates travel times, and the frontend
+displays the plan on an interactive MapLibre map.
 
-> **Status:** Early setup. The application code has not been scaffolded yet.
+The LLM only chooses among real places returned by Geoapify — it never invents
+locations, coordinates, or travel times.
+
+> **Status:** Early setup. The FastAPI backend is scaffolded (see `apps/api/README.md`); the frontend is not yet scaffolded.
 
 ## Tech Stack
 
-| Layer          | Technology                     |
-| -------------- | ------------------------------ |
-| Frontend       | Next.js, TypeScript            |
-| Backend        | Python, FastAPI                |
-| AI             | Google Gemini API              |
-| Database       | Supabase (PostgreSQL)          |
-| Maps & Places  | Geoapify (places), MapLibre GL |
+| Layer              | Technology                                       |
+| ------------------ | ------------------------------------------------ |
+| Frontend           | Next.js, TypeScript, Tailwind CSS, shadcn/ui     |
+| Backend            | Python, FastAPI, Pydantic                        |
+| AI                 | Google Gemini API (behind a provider interface)  |
+| Places & routing   | Geoapify (geocoding, places, routing)            |
+| Map rendering      | MapLibre GL + OpenFreeMap tiles (free, no key)   |
+| Persistence        | None for the MVP (no accounts, no saved trips)   |
+
+All external services are used on free tiers; no credit card is required.
 
 ## Repository Structure
 
@@ -24,10 +31,20 @@ ai-travel-planner/
 ├── apps/
 │   ├── web/          # Next.js + TypeScript frontend
 │   └── api/          # Python + FastAPI backend
+├── docs/             # Product and technical specifications
 ├── .gitignore
 └── README.md
 ```
 
+## Documentation
+
+Read in this order:
+
+1. [`docs/MVP_PRODUCT_FLOW.md`](docs/MVP_PRODUCT_FLOW.md) — product goal, scope, user flow.
+2. [`docs/TRIP_WIZARD_SPEC.md`](docs/TRIP_WIZARD_SPEC.md) — wizard fields and validation rules (source of truth for inputs).
+3. [`docs/AI_PLANNING_ARCHITECTURE.md`](docs/AI_PLANNING_ARCHITECTURE.md) — backend design, API contract, planning algorithm.
+
 ## Getting Started
 
-Setup instructions will be added once the frontend and backend are scaffolded.
+- Backend: see [`apps/api/README.md`](apps/api/README.md).
+- Frontend: setup instructions will be added once it is scaffolded.
