@@ -39,12 +39,34 @@ async def http_exception_handler(_: Request, exc: StarletteHTTPException) -> JSO
     return _error(exc.status_code, "http_error", str(exc.detail))
 
 
+_VALUE_ERROR_PREFIX = "Value error, "
+
+
+def _field_errors(exc: RequestValidationError) -> list[dict[str, object]]:
+    """Reduce Pydantic errors to JSON-safe `{loc, msg, type}` items.
+
+    Drops `input` (may echo user text) and `ctx` (may contain exception objects that are not
+    JSON serializable).
+    """
+    errors = []
+    for error in exc.errors():
+        message = str(error.get("msg", ""))
+        errors.append(
+            {
+                "loc": list(error.get("loc", ())),
+                "msg": message.removeprefix(_VALUE_ERROR_PREFIX),
+                "type": error.get("type", "value_error"),
+            }
+        )
+    return errors
+
+
 async def validation_exception_handler(_: Request, exc: RequestValidationError) -> JSONResponse:
     return _error(
         status.HTTP_422_UNPROCESSABLE_CONTENT,
         "validation_error",
         "Request validation failed.",
-        details=exc.errors(),
+        details=_field_errors(exc),
     )
 
 
