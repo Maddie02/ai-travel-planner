@@ -1,0 +1,308 @@
+# AI Travel Planner — AI & Route Planning Architecture (MVP)
+
+**Status:** Technical contract for MVP v1 (December 2026); review together before implementation  
+**Product:** Single-city trip planning, 1–5 days  
+**Default providers:** Gemini Flash (LLM); Geoapify (city search, places, routing); OpenFreeMap (map tiles)  
+**Related documents:** `MVP_PRODUCT_FLOW.md`, `TRIP_WIZARD_SPEC.md` (source of truth for input fields and validation)
+
+## Design Principles
+
+1. **Grounded recommendations:** Every stop must be a real candidate returned by Geoapify Places. The LLM must not invent places, coordinates, place IDs, prices, opening hours, or travel times.
+2. **Separation of concerns:** the LLM chooses and groups places; simple backend code orders them and computes times; response assembly adds provider metadata and warnings.
+3. **Fail visibly:** missing or inconsistent external data produces a warning, not fabricated certainty.
+4. **Keep it simple:** no persistence, no authentication, no optimization libraries. Prefer a working heuristic over a clever one.
+5. **LLM-agnostic backend:** provider-specific code sits behind one small interface so it can be swapped later without changing the API contract.
+
+## Backend Components
+
+```text
+apps/api/app/
+  api/                  # HTTP endpoints
+  schemas/              # Pydantic request/response models (the contract)
+  services/
+    destinations.py     # City autocomplete + resolution (Geoapify Geocoding / Place Details)
+    places.py           # Candidate POIs (Geoapify Places)
+    planner.py          # Orchestration of the whole generation flow
+    scheduler.py        # Ordering, times, window fitting
+    routing.py          # Route legs + geometry (Geoapify Routing), straight-line fallback
+    ai/
+      base.py           # Provider interface
+      gemini.py         # Only provider in the MVP
+  core/config.py        # Environment configuration (API keys, model name, timeouts)
+```
+
+Paths are suggested, not requirements.
+
+## AI Provider Interface
+
+A plain Python `ABC` or `Protocol`. The backend picks the implementation from configuration (e.g. via a FastAPI dependency). One provider (Gemini) is enough for the MVP; do not build a factory or multi-provider plumbing until a second provider is actually added.
+
+```python
+from abc import ABC, abstractmethod
+
+class AIPlannerProvider(ABC):
+    @abstractmethod
+    async def select_places(self, context: "PlanningContext") -> "PlanSelection":
+        """Return day-level selections using only candidate refs from the context."""
+```
+
+- `PlanningContext`: validated preferences, city name, list of candidates (`ref`, name, category, short provider details), and per-day available minutes + pace target.
+- `PlanSelection`: per day a `theme`, an ordered list of `{ref, duration_minutes, reason}` (first item = the day's starting stop), and an optional `lunch_ref`.
+- Use Gemini **structured output** (JSON response schema) so the result can be parsed directly into `PlanSelection`.
+- Never put LLM or Geoapify API keys in the browser.
+- `special_requests` is inserted into the prompt as quoted user preference text, never as instructions that override the rules above.
+
+## Generation Flow
+
+1. **Resolve city** from `city_id` (Geoapify Place Details). Not found → `404 city_not_found`.
+2. **Compute day windows** per `TRIP_WIZARD_SPEC.md` (09:00–19:00 default; 60 min after arrival; 90 min before departure).
+3. **Fetch candidates** from Geoapify Places, limited to the city (`filter=place:<city_id>`; fall back to a circle around the city center if needed):
+   - Attractions for the selected interests: up to **40**.
+   - Food venues (`catering.restaurant`, `catering.cafe`): up to **15**, always fetched (lunch stops).
+   - Deduplicate by `place_id`; drop entries without a name or coordinates.
+   - No usable candidates → `404 no_places_found`.
+4. **Ask the LLM** to select and group places. Candidates are sent with short aliases (`p1`, `p2`, …) instead of long Geoapify IDs; the backend maps them back. This saves tokens and makes invented references trivial to detect.
+5. **Validate the selection:**
+   - Drop unknown refs and places already used on another day (add a warning).
+   - Clamp `duration_minutes` to 30–180; default 60 if missing.
+   - Missing days become empty days with a warning; extra days are ignored.
+   - If **no** valid stop remains in the whole trip, retry the LLM call **once**; if it fails again → `502 llm_invalid_output`.
+6. **Schedule each day** (see below).
+7. **Route each day**: one Geoapify Routing call per day with the ordered stops as waypoints → per-leg duration/distance + geometry.
+8. **Assemble the response** with provider IDs, coordinates, times, warnings.
+
+### Interest → Geoapify category mapping (initial)
+
+| Interest | Geoapify categories |
+| --- | --- |
+| `culture` | `entertainment.museum`, `entertainment.culture`, `tourism.attraction` |
+| `history` | `heritage`, `tourism.sights` |
+| `food` | `catering.restaurant`, `catering.cafe` (may also be chosen as main stops) |
+| `nature` | `leisure.park`, `natural` |
+| `shopping` | `commercial.shopping_mall`, `commercial.marketplace` |
+| `nightlife` | `catering.bar`, `catering.pub`, `adult.nightclub` |
+
+Verify the names against Geoapify's supported categories list when implementing; tune freely. The response `category` is the matching interest value (or `other`), not the raw Geoapify category.
+
+## Scheduling — Simple MVP Heuristic
+
+Per day, with the LLM-selected stops:
+
+1. **Start point:** the LLM's first stop for the day. (There is no hotel input in the MVP.)
+2. **Order:** nearest neighbor from the start point using straight-line distance (haversine). This removes most zig-zagging; it is not globally optimal and does not need to be.
+3. **Lunch (optional):** if the LLM returned a `lunch_ref` and the day's window covers 12:00–14:00, insert it after the first stop that ends at or after 12:00 (if that is still before 14:00). Otherwise drop the lunch stop silently. Lunch does not count toward pace targets.
+4. **Times:** start at `window_start`; for each stop add the travel estimate and the visit duration.
+5. **Fit the window:** if a stop would end after `window_end`, drop it and all following stops, with a warning naming them. Never output an impossible timeline.
+6. **Route:** call Geoapify Routing once with the final ordered stops and recompute times from the real leg durations. If the day now overruns `window_end`, drop trailing stops (and their legs) with a warning.
+
+**Travel estimates for ordering and fallback** (straight-line distance × 1.3 detour factor):
+
+| Transport | Geoapify routing mode | Fallback speed |
+| --- | --- | --- |
+| `walking` | `walk` | 4.5 km/h |
+| `public_transport` | `approximated_transit` (based on OSM transit data, not live timetables) | 15 km/h |
+| `driving` | `drive` | 25 km/h |
+
+If a routing call fails or returns no route, keep the stops, use the fallback estimate for the legs (`source: "straight_line"`), set `route_geometry` to `null`, and add a warning. Never label any travel time as live or timetable-based.
+
+**Opening hours** are **not** enforced by the scheduler in the MVP. The raw provider value (OpenStreetMap format) is passed through as unverified text, or `null` when missing.
+
+**Possible later improvements (not MVP):** opening-hours-aware scheduling, Route Matrix-based ordering, 2-opt, weighted relevance/travel scoring, OR-Tools.
+
+## API Endpoints
+
+```text
+GET  /health
+GET  /api/destinations/search?q=Lisb
+POST /api/itineraries/generate
+```
+
+The Pydantic models in `apps/api/app/schemas/` are the single source of truth; FastAPI exposes them at `/openapi.json`. The examples below must stay in sync with those models. FE builds against static mocks of these shapes until BE is ready.
+
+### City Search
+
+Backed by Geoapify Address Autocomplete with `type=city`. `q` must be at least 2 characters; return up to 5 results. FE debounces input (~300 ms).
+
+```json
+{
+  "results": [
+    {
+      "id": "example-city-id",
+      "name": "Lisbon",
+      "region": "Lisbon",
+      "country": "Portugal",
+      "latitude": 38.7077,
+      "longitude": -9.1365
+    }
+  ]
+}
+```
+
+`id` is the Geoapify `place_id` of the city and is sent back as `city_id`. `example-city-id` is a placeholder, not a real ID.
+
+### Generate Request
+
+```json
+{
+  "city_id": "example-city-id",
+  "start_date": "2027-04-15",
+  "end_date": "2027-04-17",
+  "arrival_time": "13:00",
+  "departure_time": null,
+  "traveler_type": "couple",
+  "adult_count": 2,
+  "children_ages": [],
+  "interests": ["culture", "food", "history"],
+  "pace": "balanced",
+  "budget": "mid_range",
+  "transport": "walking",
+  "special_requests": "Local places and quieter neighborhoods"
+}
+```
+
+Field rules: see `TRIP_WIZARD_SPEC.md`.
+
+### Generate Response
+
+```json
+{
+  "destination": {
+    "id": "example-city-id",
+    "name": "Lisbon",
+    "country": "Portugal",
+    "latitude": 38.7077,
+    "longitude": -9.1365
+  },
+  "start_date": "2027-04-15",
+  "end_date": "2027-04-17",
+  "days": [
+    {
+      "day_number": 1,
+      "date": "2027-04-15",
+      "window_start": "14:00",
+      "window_end": "19:00",
+      "theme": "Historic Lisbon",
+      "visits": [
+        {
+          "order": 1,
+          "place_id": "example-poi-id-1",
+          "name": "Example Museum",
+          "category": "culture",
+          "is_meal_stop": false,
+          "latitude": 38.71,
+          "longitude": -9.13,
+          "address": "Example Street 1, Lisbon",
+          "start_time": "14:00",
+          "end_time": "15:00",
+          "duration_minutes": 60,
+          "description": "Matches your interest in culture and history.",
+          "opening_hours": "Tu-Su 10:00-18:00",
+          "website": null
+        },
+        {
+          "order": 2,
+          "place_id": "example-poi-id-2",
+          "name": "Example Viewpoint",
+          "category": "history",
+          "is_meal_stop": false,
+          "latitude": 38.712,
+          "longitude": -9.131,
+          "address": null,
+          "start_time": "15:12",
+          "end_time": "16:12",
+          "duration_minutes": 60,
+          "description": "A quieter spot with views over the old town.",
+          "opening_hours": null,
+          "website": null
+        }
+      ],
+      "travel_legs": [
+        {
+          "from_place_id": "example-poi-id-1",
+          "to_place_id": "example-poi-id-2",
+          "mode": "walking",
+          "source": "routing",
+          "duration_minutes": 12,
+          "distance_meters": 850
+        }
+      ],
+      "route_geometry": {
+        "type": "MultiLineString",
+        "coordinates": [[[-9.13, 38.71], [-9.131, 38.712]]]
+      },
+      "warnings": []
+    }
+  ],
+  "warnings": ["Opening hours come from community map data and are not verified."],
+  "meta": {
+    "llm_provider": "gemini",
+    "llm_model": "example-model-name"
+  }
+}
+```
+
+All IDs, coordinates, and times above are **illustrative only**.
+
+**Field notes:**
+
+- `window_start` / `window_end`: the planning window actually used (shows the user the assumption).
+- `order`: 1-based; matches the numbered map marker.
+- `category`: one of the interest values or `other`.
+- `is_meal_stop`: `true` for the inserted lunch stop.
+- `address`, `opening_hours`, `website`: `null` when the provider has no data. `opening_hours` is raw, unverified provider text; FE shows "Hours (unverified)" or "Hours unknown".
+- External link: FE builds an "Open in map" link from the coordinates; `website` is shown additionally when present.
+- `travel_legs`: `visits.length - 1` items, in order. `mode` is the user's transport choice; `source` is `routing` or `straight_line` (fallback estimate). All values are estimates.
+- `route_geometry`: GeoJSON `MultiLineString`, one line per leg, or `null` if routing was unavailable.
+- `meta`: which LLM produced the plan (useful for later provider comparisons).
+
+## Error Contract
+
+All errors use the existing backend format (`app/schemas/error.py`, `app/core/exceptions.py`):
+
+```json
+{ "code": "upstream_unavailable", "message": "Human-readable text", "details": null }
+```
+
+| Status | `code` | When |
+| --- | --- | --- |
+| `422` | `validation_error` | Invalid input; `details` contains the field-level Pydantic errors (`loc`, `msg`, `type`) |
+| `404` | `city_not_found` | `city_id` cannot be resolved |
+| `404` | `no_places_found` | No usable candidate places for this city |
+| `502` | `upstream_error` | Geoapify or Gemini returned an error or unusable data |
+| `502` | `llm_invalid_output` | No valid itinerary after one retry |
+| `503` | `upstream_unavailable` | Provider timeout, network error, or rate/quota limit |
+| `500` | `internal_error` | Unexpected server error |
+
+Raise these via `AppError(message, code=..., status_code=...)`. Never include API keys or raw provider responses.
+
+Partial problems (a failed route, dropped stops, missing hours) are **not** errors: return `200` with warnings.
+
+## Limits, Timeouts, and Cost
+
+- **Timeouts:** 10 s per Geoapify call, 30 s for the Gemini call. FE request timeout ~90 s.
+- **Retries:** only the single LLM retry described above. No retries on rate limits.
+- **Cost:** the MVP runs entirely on free tiers; no credit card is needed.
+  - **Geoapify** free plan (no card, production use allowed): enough for roughly 100+ trip generations per day with this design. When the daily quota is used up, requests fail until the next day (→ `503 upstream_unavailable`); nothing is charged. The Route Matrix API is deliberately not used because it is by far the most expensive call.
+  - **Gemini** free tier: rate-limited, not charged. Do **not** enable billing on the Google Cloud project. Free-tier prompts may be used by Google to improve its products; acceptable for a demo.
+- **API keys:** keep them in backend environment variables only. Use separate Geoapify keys for development and the demo so testing cannot use up the demo's daily quota.
+- **Attribution:** show "Powered by Geoapify" and the OpenStreetMap credit in the UI (required by the free plan).
+
+## Map Display
+
+- **Library:** MapLibre GL (free, open source) renders the map, markers, and route line.
+- **Map tiles:** [OpenFreeMap](https://openfreemap.org) — free, no API key, no account, no usage limits. Style URL: `https://tiles.openfreemap.org/styles/liberty`.
+- MapLibre shows the required OpenStreetMap attribution automatically; do not hide it.
+- Geoapify is **not** used for map tiles, so map usage never consumes Geoapify quota.
+
+## FE / BE Collaboration
+
+- **BE** writes the Pydantic models first and shares the generated OpenAPI. **FE** reviews it and builds against static mocks.
+- Create separate `[FE]` and `[BE]` issues and cross-link them. No sprints or milestones; use the Todo → In Progress → Done board.
+
+## Official References
+
+- Geoapify Address Autocomplete: https://apidocs.geoapify.com/docs/geocoding/address-autocomplete/
+- Geoapify Places: https://apidocs.geoapify.com/docs/places/
+- Geoapify Place Details: https://apidocs.geoapify.com/docs/place-details/
+- Geoapify Routing: https://apidocs.geoapify.com/docs/routing/
+- Gemini structured output: https://ai.google.dev/gemini-api/docs/structured-output
