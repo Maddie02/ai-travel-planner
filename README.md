@@ -44,6 +44,10 @@ Read in this order:
 2. [`docs/TRIP_WIZARD_SPEC.md`](docs/TRIP_WIZARD_SPEC.md) — wizard fields and validation rules (source of truth for inputs).
 3. [`docs/AI_PLANNING_ARCHITECTURE.md`](docs/AI_PLANNING_ARCHITECTURE.md) — backend design, API contract, planning algorithm.
 
+## Contributing
+
+See [`.github/CONTRIBUTING.md`](.github/CONTRIBUTING.md) for the workflow and the checks CI runs.
+
 ## Getting Started
 
 - Backend: see [`apps/api/README.md`](apps/api/README.md).

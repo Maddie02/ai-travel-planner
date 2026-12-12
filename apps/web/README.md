@@ -28,9 +28,9 @@ cp .env.example .env.local
 
 ## Configuration
 
-| Variable | Default | Purpose |
-| --- | --- | --- |
-| `NEXT_PUBLIC_API_URL` | `http://localhost:8000` | Backend base URL |
+| Variable                | Default                            | Purpose                                          |
+| ----------------------- | ---------------------------------- | ------------------------------------------------ |
+| `NEXT_PUBLIC_API_URL`   | `http://localhost:8000`            | Backend base URL                                 |
 | `NEXT_PUBLIC_USE_MOCKS` | `false` (`true` in `.env.example`) | Use static mock responses instead of the backend |
 
 All `NEXT_PUBLIC_*` values are bundled into browser code. **Never put API keys here**;
@@ -53,6 +53,7 @@ npm run dev        # development server
 npm run build      # production build
 npm start          # serve the production build
 npm run lint       # ESLint
+npm run format     # Prettier (format:check in CI)
 npm run typecheck  # TypeScript, no emit
 ```
 
