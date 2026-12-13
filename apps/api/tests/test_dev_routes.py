@@ -1,7 +1,23 @@
+import httpx
 from fastapi.testclient import TestClient
 
+from app.api.deps import get_geoapify_client
 from app.core.config import Settings
 from app.main import create_app
+from app.services.geoapify import GeoapifyClient
+from tests.conftest import FakeGeoapify
+from tests.test_places import city_details, place
+
+
+def places_and_city_handler(request: httpx.Request) -> httpx.Response:
+    if request.url.path == "/v2/place-details":
+        return httpx.Response(200, json=city_details())
+
+    features = [
+        place(f"{request.url.params['categories']}-{i}", ["tourism.sights"]) for i in range(4)
+    ]
+
+    return httpx.Response(200, json={"type": "FeatureCollection", "features": features})
 
 
 def test_dev_routes_available_locally(client: TestClient) -> None:
@@ -20,3 +36,41 @@ def test_dev_routes_not_in_openapi(client: TestClient) -> None:
     paths = client.get("/openapi.json").json()["paths"]
 
     assert not any(path.startswith("/dev") for path in paths)
+
+
+def test_dev_plan_runs_candidates_and_fake_planner(
+    test_settings: Settings, fake_geoapify: FakeGeoapify, geoapify_client: GeoapifyClient
+) -> None:
+    fake_geoapify.handler = places_and_city_handler
+    app = create_app(test_settings.model_copy(update={"ai_provider": "fake"}))
+    app.dependency_overrides[get_geoapify_client] = lambda: geoapify_client
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/dev/plan",
+            json={"city_id": "city-1", "days": 2, "interests": ["history"], "pace": "relaxed"},
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert (body["provider"], body["model"]) == ("fake", "fake-planner")
+    assert [d["day_number"] for d in body["days"]] == [1, 2]
+    assert body["days"][0]["target"] == "2-3"
+    assert all(stop["name"] for day in body["days"] for stop in day["stops"])
+
+
+def test_dev_plan_invalid_travelers_returns_422(client: TestClient) -> None:
+    response = client.post(
+        "/dev/plan",
+        json={
+            "city_id": "city-1",
+            "days": 2,
+            "interests": ["culture"],
+            "pace": "balanced",
+            "traveler_type": "couple",
+            "adult_count": 3,
+        },
+    )
+
+    assert response.status_code == 422
+    assert response.json()["details"][0]["loc"][-1] == "adult_count"

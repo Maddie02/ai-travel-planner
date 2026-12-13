@@ -1,5 +1,5 @@
 from functools import lru_cache
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import status
 from pydantic import SecretStr, field_validator
@@ -33,8 +33,11 @@ class Settings(BaseSettings):
     geoapify_api_key: SecretStr | None = None
     geoapify_timeout_seconds: float = 10.0
 
+    # "gemini" (default) or "fake" (deterministic, no key needed; for local UI work and tests).
+    ai_provider: Literal["gemini", "fake"] = "gemini"
+
     gemini_api_key: SecretStr | None = None
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.1-flash-lite"
     gemini_timeout_seconds: float = 30.0
 
     @field_validator("cors_origins", mode="before")
@@ -55,7 +58,7 @@ class Settings(BaseSettings):
         missing = []
         if self.geoapify_api_key is None:
             missing.append("GEOAPIFY_API_KEY")
-        if self.gemini_api_key is None:
+        if self.ai_provider == "gemini" and self.gemini_api_key is None:
             missing.append("GEMINI_API_KEY")
         return missing
 

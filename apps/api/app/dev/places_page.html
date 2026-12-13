@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>Dev: candidate places</title>
+    <title>Dev: candidates and AI plan</title>
     <style>
       body { font: 14px system-ui, sans-serif; margin: 2rem; color: #1f2937; }
       h1 { font-size: 1.25rem; margin: 0 0 0.25rem; }
@@ -22,7 +22,7 @@
     </style>
   </head>
   <body>
-    <h1>Candidate places (dev only)</h1>
+    <h1>Candidate places and AI plan (dev only)</h1>
     <p class="note">Calls the real Geoapify API with the backend's key. Disabled outside ENVIRONMENT=local.</p>
 
     <fieldset>
@@ -36,7 +36,20 @@
       <div id="interests"></div>
     </fieldset>
 
-    <button id="go" disabled>3. Fetch candidates</button>
+    <button id="go" disabled>3a. Fetch candidates</button>
+
+    <fieldset style="margin-top:1rem">
+      <legend>3b. Plan with AI (Gemini, or the fake provider if AI_PROVIDER=fake)</legend>
+      <label>Days <select id="days"><option>1</option><option>2</option><option selected>3</option><option>4</option><option>5</option></select></label>
+      <label>Pace <select id="pace"><option>relaxed</option><option selected>balanced</option><option>packed</option></select></label>
+      <label>Travelers <select id="travelers"><option>solo</option><option selected>couple</option><option>family</option><option>friends</option></select></label>
+      <label>Adults <input id="adults" type="number" min="1" max="10" value="2" style="width:50px" /></label>
+      <label>Children's ages <input id="kids" type="text" placeholder="e.g. 4, 9" style="width:90px" disabled /></label>
+      <label>Budget <select id="budget"><option>budget</option><option selected>mid_range</option><option>premium</option></select></label>
+      <br/><br/>
+      <input id="special" type="text" style="width:480px" placeholder="Special requests (optional)" />
+      <button id="plan" disabled>Plan with AI</button>
+    </fieldset>
 
     <div id="status"></div>
     <div id="result"></div>
@@ -78,6 +91,7 @@
               selectedCity = results[Number(b.dataset.i)];
               $("cities").querySelectorAll("button").forEach((x) => x.classList.toggle("selected", x === b));
               $("go").disabled = false;
+              $("plan").disabled = false;
             })
           );
         } catch (e) {
@@ -125,6 +139,75 @@
           </table>`;
         } catch (e) {
           $("status").innerHTML = `<p class="error">${esc(e.message)}</p>`;
+        }
+      });
+
+      // Same rules as the wizard spec: solo = 1 adult, couple = 2, children only for family.
+      $("travelers").addEventListener("change", () => {
+        const type = $("travelers").value;
+        $("adults").value = type === "solo" ? 1 : 2;
+        $("adults").disabled = type === "solo" || type === "couple";
+        $("kids").disabled = type !== "family";
+        if (type !== "family") $("kids").value = "";
+      });
+      $("adults").disabled = true;
+
+      function travelers() {
+        const kids = $("kids").value.split(",").map((x) => x.trim()).filter(Boolean).map(Number);
+        return { traveler_type: $("travelers").value, adult_count: Number($("adults").value), children_ages: kids };
+      }
+
+      $("plan").addEventListener("click", async () => {
+        const interests = [...document.querySelectorAll("#interests input:checked")].map((i) => i.value);
+        if (!interests.length) { $("status").innerHTML = `<p class="error">Pick at least one interest.</p>`; return; }
+
+        const body = {
+          city_id: selectedCity.id,
+          days: Number($("days").value),
+          interests,
+          pace: $("pace").value,
+          budget: $("budget").value,
+          special_requests: $("special").value.trim() || null,
+          ...travelers(),
+        };
+        $("status").textContent = "Fetching candidates and asking the AI…";
+        $("result").innerHTML = "";
+        $("plan").disabled = true;
+
+        try {
+          const res = await fetch("/dev/plan", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+          const data = await res.json();
+          if (!res.ok) {
+            const fields = (data.details || []).map((d) => `${d.loc.slice(-1)[0]}: ${d.msg}`).join("; ");
+            throw new Error(`${res.status} ${data.code}: ${data.message} ${fields}`);
+          }
+
+          const used = data.days.flatMap((d) => d.stops.map((s) => s.ref));
+          const unknown = data.days.flatMap((d) => d.stops.filter((s) => !s.name)).length;
+          const repeats = used.length - new Set(used).size;
+
+          $("status").innerHTML = `<p class="summary"><strong>${esc(data.provider)} / ${esc(data.model)}</strong> · AI call ${data.seconds}s · ${data.candidate_count} candidates sent<br/>
+            <span>unknown refs: ${unknown}</span><span>repeated places: ${repeats}</span>
+            <span class="muted">(both should be 0; times, order and routes come in later issues)</span></p>
+            ${data.unmet_requests.length ? `<p class="error">Unmet requests: ${data.unmet_requests.map(esc).join("; ")}</p>` : ""}`;
+
+          $("result").innerHTML = data.days.map((d) => `
+            <h3>Day ${d.day_number}: ${esc(d.theme)} <span class="muted">(target ${esc(d.target)} stops, got ${d.stops.length})</span></h3>
+            <table>
+              <tr><th>Ref</th><th>Place</th><th>Category</th><th>Minutes</th><th>Why</th></tr>
+              ${d.stops.map((s) => `<tr>
+                <td>${esc(s.ref)}</td>
+                <td>${s.name ? esc(s.name) : '<span class="error">not a candidate!</span>'}</td>
+                <td>${esc(s.category ?? "")}</td>
+                <td>${s.duration_minutes}</td>
+                <td>${esc(s.reason)}</td></tr>`).join("")}
+            </table>
+            <p>Lunch: ${d.lunch ? esc(d.lunch) : '<span class="muted">none</span>'}</p>`).join("") +
+            `<details><summary>Raw AI answer</summary><pre>${esc(JSON.stringify(data.raw, null, 2))}</pre></details>`;
+        } catch (e) {
+          $("status").innerHTML = `<p class="error">${esc(e.message)}</p>`;
+        } finally {
+          $("plan").disabled = false;
         }
       });
     </script>

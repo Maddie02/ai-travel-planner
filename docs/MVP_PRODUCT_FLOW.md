@@ -96,7 +96,7 @@ A successful MVP should produce meaningfully different suggestions for different
 - **Frontend:** Next.js, TypeScript, Tailwind CSS, shadcn/ui, MapLibre.
 - **Map tiles:** OpenFreeMap (free, no API key).
 - **Backend:** Python, FastAPI, Pydantic.
-- **AI:** Gemini Flash through an API (with provider-specific code isolated behind a service interface).
+- **AI:** Gemini Flash-Lite through an API (with provider-specific code isolated behind a service interface).
 - **Places, city search, and routing:** Geoapify (free plan).
 - **Persistence:** none for the MVP; revisit later if saving trips becomes part of the scope.
 - **Cost:** the MVP runs entirely on free tiers with no credit card. Exceeding a daily limit makes requests fail temporarily; it does not create charges.

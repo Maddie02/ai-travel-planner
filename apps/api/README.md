@@ -27,14 +27,16 @@ Settings are read from environment variables or `apps/api/.env` (see `.env.examp
 | --- | --- | --- | --- |
 | `CORS_ORIGINS` | No | `http://localhost:3000` | Comma-separated frontend origins allowed to call the API |
 | `GEOAPIFY_API_KEY` | For city search / generation | — | Geoapify free-plan key |
+| `AI_PROVIDER` | No | `gemini` | `gemini`, or `fake` to plan without an LLM key (picks places in list order) |
 | `GEMINI_API_KEY` | For generation | — | Gemini free-tier key |
-| `GEMINI_MODEL` | No | `gemini-2.5-flash` | Gemini model name |
+| `GEMINI_MODEL` | No | `gemini-3.1-flash-lite` | Gemini model name (see note below) |
 | `GEOAPIFY_TIMEOUT_SECONDS` / `GEMINI_TIMEOUT_SECONDS` | No | `10` / `30` | Provider call timeouts |
 | `ENVIRONMENT`, `DEBUG`, `APP_NAME` | No | `local`, `false`, … | General app settings |
 
 - The app starts without API keys (useful for tests and CI) and logs a warning. Endpoints that need a missing key return `500` with code `configuration_error` naming the variable.
 - Keys are stored as secrets: they never appear in logs, `repr`, or responses. They live only in the backend — never put them in frontend (`NEXT_PUBLIC_*`) variables.
 - `.env` is git-ignored; only `.env.example` is committed.
+- Model choice (tested Dec 2026 on a free-tier key): `gemini-2.5-flash` is no longer available to new keys; `gemini-3.5-flash` took 30–90 s and timed out; `gemini-3.1-flash-lite` and `gemini-3.5-flash-lite` answered in ~2 s with valid plans. Use a `*-flash-lite` model.
 - Tests ignore your local `.env` and never call real providers.
 
 ## Run locally

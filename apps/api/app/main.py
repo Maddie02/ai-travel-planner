@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.router import api_router
 from app.core.config import Settings, get_settings
 from app.core.exceptions import register_exception_handlers
+from app.services.ai.factory import create_planner_provider
 from app.services.geoapify import GeoapifyClient
 
 logger = logging.getLogger(__name__)
@@ -22,6 +23,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # One shared HTTP client for the app's lifetime (connection reuse).
         async with httpx.AsyncClient() as http:
             app.state.geoapify = GeoapifyClient(http, settings)
+            app.state.planner = create_planner_provider(settings)
             yield
 
     app = FastAPI(
