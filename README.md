@@ -13,14 +13,14 @@ locations, coordinates, or travel times.
 
 ## Tech Stack
 
-| Layer              | Technology                                       |
-| ------------------ | ------------------------------------------------ |
-| Frontend           | Next.js, TypeScript, Tailwind CSS, shadcn/ui     |
-| Backend            | Python, FastAPI, Pydantic                        |
-| AI                 | Google Gemini API (behind a provider interface)  |
-| Places & routing   | Geoapify (geocoding, places, routing)            |
-| Map rendering      | MapLibre GL + OpenFreeMap tiles (free, no key)   |
-| Persistence        | None for the MVP (no accounts, no saved trips)   |
+| Layer            | Technology                                      |
+| ---------------- | ----------------------------------------------- |
+| Frontend         | Next.js, TypeScript, Tailwind CSS, shadcn/ui    |
+| Backend          | Python, FastAPI, Pydantic                       |
+| AI               | Google Gemini API (behind a provider interface) |
+| Places & routing | Geoapify (geocoding, places, routing)           |
+| Map rendering    | MapLibre GL + OpenFreeMap tiles (free, no key)  |
+| Persistence      | None for the MVP (no accounts, no saved trips)  |
 
 All external services are used on free tiers; no credit card is required.
 
@@ -50,5 +50,20 @@ See [`.github/CONTRIBUTING.md`](.github/CONTRIBUTING.md) for the workflow and th
 
 ## Getting Started
 
-- Backend: see [`apps/api/README.md`](apps/api/README.md).
-- Frontend: see [`apps/web/README.md`](apps/web/README.md).
+Requirements: Node.js 20+, npm, and [uv](https://docs.astral.sh/uv/).
+
+```bash
+npm install                                     # root tools (concurrently)
+npm run setup                                   # install frontend + backend dependencies
+cp apps/api/.env.example apps/api/.env          # add your Geoapify / Gemini keys
+cp apps/web/.env.example apps/web/.env.local    # frontend config (mocks on by default)
+npm run dev                                     # starts both apps
+```
+
+- Frontend: http://localhost:3000
+- Backend: http://localhost:8000 (API docs at http://localhost:8000/docs)
+
+Logs from both apps appear in one terminal, prefixed `[api]` and `[web]`; Ctrl+C stops both.
+To run one app only: `npm run dev:api` or `npm run dev:web`.
+
+Per-app details: [`apps/api/README.md`](apps/api/README.md), [`apps/web/README.md`](apps/web/README.md).
