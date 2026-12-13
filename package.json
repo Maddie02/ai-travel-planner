@@ -3,7 +3,9 @@
   "private": true,
   "description": "Root scripts to run the frontend and backend together.",
   "scripts": {
-    "setup": "npm ci --prefix apps/web && cd apps/api && uv sync",
+    "setup": "npm run setup:web && npm run setup:api",
+    "setup:web": "npm ci --prefix apps/web",
+    "setup:api": "cd apps/api && uv sync",
     "dev": "concurrently --names api,web --prefix-colors blue,magenta --kill-others-on-fail \"npm:dev:api\" \"npm:dev:web\"",
     "dev:api": "cd apps/api && uv run uvicorn app.main:app --reload --port 8000",
     "dev:web": "npm --prefix apps/web run dev"
