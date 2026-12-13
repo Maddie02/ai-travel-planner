@@ -1,5 +1,5 @@
 """Contract examples. Must stay identical to the JSON in docs/AI_PLANNING_ARCHITECTURE.md
-(enforced by tests/test_contract_docs.py). Used for OpenAPI examples and the stub endpoints.
+(enforced by tests/test_contract_docs.py). Used for OpenAPI examples and the generate stub endpoint.
 
 All IDs, coordinates, and times are illustrative only.
 """

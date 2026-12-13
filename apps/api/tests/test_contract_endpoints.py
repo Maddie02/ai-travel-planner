@@ -1,30 +1,7 @@
 from fastapi.testclient import TestClient
 
-from app.schemas.examples import CITY_SEARCH_RESPONSE_EXAMPLE, GENERATE_RESPONSE_EXAMPLE
+from app.schemas.examples import GENERATE_RESPONSE_EXAMPLE
 from tests.test_itinerary_request import days_from_now, valid_request
-
-
-def test_city_search_returns_matching_example(client: TestClient) -> None:
-    response = client.get("/api/destinations/search", params={"q": "lis"})
-
-    assert response.status_code == 200
-    assert response.json() == CITY_SEARCH_RESPONSE_EXAMPLE
-
-
-def test_city_search_without_match_returns_empty_list(client: TestClient) -> None:
-    response = client.get("/api/destinations/search", params={"q": "Kyoto"})
-
-    assert response.status_code == 200
-    assert response.json() == {"results": []}
-
-
-def test_city_search_query_too_short_returns_422(client: TestClient) -> None:
-    response = client.get("/api/destinations/search", params={"q": "L"})
-
-    assert response.status_code == 422
-    body = response.json()
-    assert body["code"] == "validation_error"
-    assert body["details"][0]["loc"] == ["query", "q"]
 
 
 def test_generate_returns_contract_example(client: TestClient) -> None:

@@ -271,7 +271,7 @@ All errors use the existing backend format (`app/schemas/error.py`, `app/core/ex
 | `502` | `upstream_error` | Geoapify or Gemini returned an error or unusable data |
 | `502` | `llm_invalid_output` | No valid itinerary after one retry |
 | `503` | `upstream_unavailable` | Provider timeout, network error, or rate/quota limit |
-| `500` | `configuration_error` | A required API key is not configured on the server |
+| `500` | `configuration_error` | A required API key is missing on the server or was rejected by the provider (401/403) |
 | `500` | `internal_error` | Unexpected server error |
 
 Raise these via `AppError(message, code=..., status_code=...)`. Never include API keys or raw provider responses.
