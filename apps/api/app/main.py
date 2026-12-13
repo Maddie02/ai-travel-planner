@@ -42,6 +42,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     register_exception_handlers(app)
     app.include_router(api_router)
 
+    if settings.environment == "local":
+        # Developer test pages (e.g. /dev/places). Never exposed in other environments.
+        from app.dev.routes import router as dev_router
+
+        app.include_router(dev_router)
+
     missing = settings.missing_api_keys()
 
     if missing:

@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Dev: candidate places</title>
+    <style>
+      body { font: 14px system-ui, sans-serif; margin: 2rem; color: #1f2937; }
+      h1 { font-size: 1.25rem; margin: 0 0 0.25rem; }
+      .note { color: #6b7280; margin: 0 0 1.5rem; }
+      fieldset { border: 1px solid #e5e7eb; border-radius: 8px; margin-bottom: 1rem; }
+      input[type="text"] { padding: 6px 8px; width: 260px; }
+      #cities button { display: block; margin: 4px 0; text-align: left; }
+      #cities button.selected { background: #fee2e2; }
+      button { padding: 6px 10px; cursor: pointer; }
+      label { margin-right: 12px; }
+      table { border-collapse: collapse; width: 100%; margin-top: 1rem; }
+      th, td { border-bottom: 1px solid #e5e7eb; padding: 6px 8px; text-align: left; vertical-align: top; }
+      th { background: #f9fafb; position: sticky; top: 0; }
+      .muted { color: #9ca3af; }
+      .error { color: #b91c1c; white-space: pre-wrap; }
+      .summary span { display: inline-block; margin-right: 10px; }
+    </style>
+  </head>
+  <body>
+    <h1>Candidate places (dev only)</h1>
+    <p class="note">Calls the real Geoapify API with the backend's key. Disabled outside ENVIRONMENT=local.</p>
+
+    <fieldset>
+      <legend>1. City</legend>
+      <input id="q" type="text" placeholder="Type a city, e.g. Lisb" autocomplete="off" />
+      <div id="cities"></div>
+    </fieldset>
+
+    <fieldset>
+      <legend>2. Interests</legend>
+      <div id="interests"></div>
+    </fieldset>
+
+    <button id="go" disabled>3. Fetch candidates</button>
+
+    <div id="status"></div>
+    <div id="result"></div>
+
+    <script>
+      const INTERESTS = ["culture", "history", "food", "nature", "shopping", "nightlife"];
+      let selectedCity = null;
+      let timer = null;
+
+      const $ = (id) => document.getElementById(id);
+      const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+
+      $("interests").innerHTML = INTERESTS.map(
+        (i) => `<label><input type="checkbox" value="${i}" ${i === "culture" || i === "history" ? "checked" : ""}/> ${i}</label>`
+      ).join("");
+
+      async function getJson(url) {
+        const res = await fetch(url);
+        const body = await res.json();
+        if (!res.ok) throw new Error(`${res.status} ${body.code}: ${body.message}`);
+        return body;
+      }
+
+      $("q").addEventListener("input", () => {
+        clearTimeout(timer);
+        timer = setTimeout(searchCities, 300);
+      });
+
+      async function searchCities() {
+        const q = $("q").value.trim();
+        if (q.length < 2) { $("cities").innerHTML = ""; return; }
+        try {
+          const { results } = await getJson(`/api/destinations/search?q=${encodeURIComponent(q)}`);
+          $("cities").innerHTML = results.length
+            ? results.map((c, i) => `<button data-i="${i}">${esc(c.name)} <span class="muted">${esc(c.region ?? "")}, ${esc(c.country)}</span></button>`).join("")
+            : `<p class="muted">No cities match.</p>`;
+          $("cities").querySelectorAll("button").forEach((b) =>
+            b.addEventListener("click", () => {
+              selectedCity = results[Number(b.dataset.i)];
+              $("cities").querySelectorAll("button").forEach((x) => x.classList.toggle("selected", x === b));
+              $("go").disabled = false;
+            })
+          );
+        } catch (e) {
+          $("cities").innerHTML = `<p class="error">${esc(e.message)}</p>`;
+        }
+      }
+
+      $("go").addEventListener("click", async () => {
+        const interests = [...document.querySelectorAll("#interests input:checked")].map((i) => i.value);
+        if (!interests.length) { $("status").innerHTML = `<p class="error">Pick at least one interest.</p>`; return; }
+
+        const params = new URLSearchParams({ city_id: selectedCity.id });
+        interests.forEach((i) => params.append("interests", i));
+        $("status").textContent = "Loading…";
+        $("result").innerHTML = "";
+        const started = performance.now();
+
+        try {
+          const { city, candidates } = await getJson(`/dev/candidates?${params}`);
+          const seconds = ((performance.now() - started) / 1000).toFixed(1);
+          const counts = {};
+          candidates.forEach((c) => (counts[c.category] = (counts[c.category] ?? 0) + 1));
+          const withHours = candidates.filter((c) => c.opening_hours).length;
+
+          $("status").innerHTML = `<p class="summary"><strong>${esc(city.name)}, ${esc(city.country)}</strong> · ${candidates.length} candidates in ${seconds}s · hours known: ${withHours}<br/>${Object.entries(counts)
+            .map(([k, v]) => `<span>${esc(k)}: ${v}</span>`)
+            .join("")}</p>`;
+
+          $("result").innerHTML = `<table>
+            <tr><th>#</th><th>Name</th><th>Category</th><th>Food</th><th>Address</th><th>Opening hours</th><th>Links</th></tr>
+            ${candidates
+              .map(
+                (c, i) => `<tr>
+                  <td>${i + 1}</td>
+                  <td>${esc(c.name)}</td>
+                  <td>${esc(c.category)}</td>
+                  <td>${c.is_food_venue ? "yes" : ""}</td>
+                  <td>${c.address ? esc(c.address) : '<span class="muted">—</span>'}</td>
+                  <td>${c.opening_hours ? esc(c.opening_hours) : '<span class="muted">unknown</span>'}</td>
+                  <td><a target="_blank" href="https://www.openstreetmap.org/?mlat=${c.latitude}&mlon=${c.longitude}#map=18/${c.latitude}/${c.longitude}">map</a>
+                      ${c.website ? ` · <a target="_blank" href="${esc(c.website.startsWith("http") ? c.website : "https://" + c.website)}">site</a>` : ""}</td>
+                </tr>`
+              )
+              .join("")}
+          </table>`;
+        } catch (e) {
+          $("status").innerHTML = `<p class="error">${esc(e.message)}</p>`;
+        }
+      });
+    </script>
+  </body>
+</html>
