@@ -48,11 +48,24 @@ class FakeGeoapify:
 
 
 @pytest.fixture
-def geoapify(app: FastAPI, test_settings: Settings) -> Iterator[FakeGeoapify]:
-    """Route all Geoapify calls to a fake; no real network calls are made."""
-    fake = FakeGeoapify()
-    http = httpx.AsyncClient(transport=httpx.MockTransport(fake))
+def fake_geoapify() -> FakeGeoapify:
+    return FakeGeoapify()
+
+
+@pytest.fixture
+def geoapify_client(fake_geoapify: FakeGeoapify, test_settings: Settings) -> GeoapifyClient:
+    """A real GeoapifyClient whose HTTP calls go to `fake_geoapify` (no network)."""
+    http = httpx.AsyncClient(transport=httpx.MockTransport(fake_geoapify))
     settings = test_settings.model_copy(update={"geoapify_api_key": SecretStr(TEST_GEOAPIFY_KEY)})
-    app.dependency_overrides[get_geoapify_client] = lambda: GeoapifyClient(http, settings)
-    yield fake
+
+    return GeoapifyClient(http, settings)
+
+
+@pytest.fixture
+def geoapify(
+    app: FastAPI, fake_geoapify: FakeGeoapify, geoapify_client: GeoapifyClient
+) -> Iterator[FakeGeoapify]:
+    """Route all Geoapify calls made by the app to a fake; no real network calls are made."""
+    app.dependency_overrides[get_geoapify_client] = lambda: geoapify_client
+    yield fake_geoapify
     app.dependency_overrides.pop(get_geoapify_client, None)

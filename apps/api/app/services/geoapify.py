@@ -23,6 +23,21 @@ logging.getLogger("httpcore").setLevel(logging.WARNING)
 GEOAPIFY_BASE_URL = "https://api.geoapify.com"
 
 
+class GeoapifyBadRequestError(AppError):
+    """Geoapify answered HTTP 400 (e.g. an invalid place ID).
+
+    Defaults to `502 upstream_error`; callers can catch it when a 400 has a specific meaning,
+    e.g. an unknown `city_id` -> `404 city_not_found`.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            "The places service returned an error.",
+            code="upstream_error",
+            status_code=status.HTTP_502_BAD_GATEWAY,
+        )
+
+
 class GeoapifyClient:
     def __init__(self, http: httpx.AsyncClient, settings: Settings) -> None:
         self._http = http
@@ -34,6 +49,7 @@ class GeoapifyClient:
         Errors are mapped to the API error contract:
         - missing or rejected key -> 500 configuration_error
         - timeout, network error, rate/quota limit -> 503 upstream_unavailable
+        - HTTP 400 -> GeoapifyBadRequestError (502 upstream_error unless the caller handles it)
         - any other provider error or invalid response -> 502 upstream_error
         """
         api_key = self._settings.require_geoapify_key()
@@ -63,6 +79,10 @@ class GeoapifyClient:
         if response.status_code == status.HTTP_429_TOO_MANY_REQUESTS:
             logger.warning("Geoapify rate or quota limit reached")
             raise _unavailable()
+
+        if response.status_code == status.HTTP_400_BAD_REQUEST:
+            logger.warning("Geoapify %s rejected the request (HTTP 400)", path)
+            raise GeoapifyBadRequestError()
 
         if response.status_code >= 400:
             logger.warning("Geoapify %s returned HTTP %s", path, response.status_code)

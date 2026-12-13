@@ -56,9 +56,10 @@ class AIPlannerProvider(ABC):
 
 1. **Resolve city** from `city_id` (Geoapify Place Details). Not found → `404 city_not_found`.
 2. **Compute day windows** per `TRIP_WIZARD_SPEC.md` (09:00–19:00 default; 60 min after arrival; 90 min before departure).
-3. **Fetch candidates** from Geoapify Places, limited to the city (`filter=place:<city_id>`; fall back to a circle around the city center if needed):
-   - Attractions for the selected interests: up to **40**.
-   - Food venues (`catering.restaurant`, `catering.cafe`): up to **15**, always fetched (lunch stops).
+3. **Fetch candidates** from Geoapify Places, limited to the city (`filter=place:<city_id>`), named places only, nearest to the city center first:
+   - Attractions: up to **40**, split evenly across the selected non-food interests (one call per interest), so a dense category such as bars cannot crowd out another such as parks.
+   - Food venues (`catering.restaurant`, `catering.cafe`): up to **15**, always fetched (lunch stops). If `food` is the only interest, up to **40**.
+   - English names when available; missing address, opening hours, or website become `null`.
    - Deduplicate by `place_id`; drop entries without a name or coordinates.
    - No usable candidates → `404 no_places_found`.
 4. **Ask the LLM** to select and group places. Candidates are sent with short aliases (`p1`, `p2`, …) instead of long Geoapify IDs; the backend maps them back. This saves tokens and makes invented references trivial to detect.
@@ -82,7 +83,7 @@ class AIPlannerProvider(ABC):
 | `shopping` | `commercial.shopping_mall`, `commercial.marketplace` |
 | `nightlife` | `catering.bar`, `catering.pub`, `adult.nightclub` |
 
-Verify the names against Geoapify's supported categories list when implementing; tune freely. The response `category` is the matching interest value (or `other`), not the raw Geoapify category.
+All category names are verified against the Geoapify Places API; tune freely. A category also matches its subcategories (`heritage` matches `heritage.unesco`). The response `category` is the matching interest value (or `other`), not the raw Geoapify category; if a place matches several interests, the user's first selected interest wins.
 
 ## Scheduling — Simple MVP Heuristic
 
