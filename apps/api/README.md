@@ -53,6 +53,7 @@ uvicorn app.main:app --reload
 - API: http://localhost:8000
 - Health check: http://localhost:8000/health
 - OpenAPI docs: http://localhost:8000/docs
+- City search (needs `GEOAPIFY_API_KEY`): http://localhost:8000/api/destinations/search?q=Lisb
 
 ## Lint, format, and test
 
