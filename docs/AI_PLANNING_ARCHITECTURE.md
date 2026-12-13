@@ -2,7 +2,7 @@
 
 **Status:** Technical contract for MVP v1 (December 2026); review together before implementation  
 **Product:** Single-city trip planning, 1–5 days  
-**Default providers:** Gemini Flash (LLM); Geoapify (city search, places, routing); OpenFreeMap (map tiles)  
+**Default providers:** Gemini Flash-Lite (LLM, `gemini-3.1-flash-lite`); Geoapify (city search, places, routing); OpenFreeMap (map tiles)  
 **Related documents:** `MVP_PRODUCT_FLOW.md`, `TRIP_WIZARD_SPEC.md` (source of truth for input fields and validation)
 
 ## Design Principles
@@ -26,8 +26,12 @@ apps/api/app/
     scheduler.py        # Ordering, times, window fitting
     routing.py          # Route legs + geometry (Geoapify Routing), straight-line fallback
     ai/
-      base.py           # Provider interface
-      gemini.py         # Only provider in the MVP
+      base.py           # Provider interface + PlanningContext / PlanSelection
+      context.py        # Builds the context: aliases, pace targets per day
+      prompt.py         # Provider-independent prompt
+      gemini.py         # Gemini provider (the real one in the MVP)
+      fake.py           # Deterministic provider for tests / work without a key
+      factory.py        # Picks the provider from AI_PROVIDER
   core/config.py        # Environment configuration (API keys, model name, timeouts)
 ```
 
@@ -35,7 +39,7 @@ Paths are suggested, not requirements.
 
 ## AI Provider Interface
 
-A plain Python `ABC` or `Protocol`. The backend picks the implementation from configuration (e.g. via a FastAPI dependency). One provider (Gemini) is enough for the MVP; do not build a factory or multi-provider plumbing until a second provider is actually added.
+A plain Python `ABC`. The backend picks the implementation from configuration (`AI_PROVIDER=gemini|fake`) and injects it via a FastAPI dependency. Gemini is the only real provider in the MVP; `fake` exists for tests and for working without a key.
 
 ```python
 from abc import ABC, abstractmethod
@@ -47,8 +51,9 @@ class AIPlannerProvider(ABC):
 ```
 
 - `PlanningContext`: validated preferences, city name, list of candidates (`ref`, name, category, short provider details), and per-day available minutes + pace target.
-- `PlanSelection`: per day a `theme`, an ordered list of `{ref, duration_minutes, reason}` (first item = the day's starting stop), and an optional `lunch_ref`.
-- Use Gemini **structured output** (JSON response schema) so the result can be parsed directly into `PlanSelection`.
+- `PlanSelection`: per day a `theme`, an ordered list of `{ref, duration_minutes, reason}` (first item = the day's starting stop), and an optional `lunch_ref`; plus trip-level `unmet_requests`: special requests the candidates could not fulfil (shown to the user as warnings instead of pretending they were met).
+- Use Gemini **structured output** (JSON response schema) so the result can be parsed directly into `PlanSelection`. Thinking is set to minimal and SDK retries are off (speed, free-tier quota).
+- Model: `gemini-3.1-flash-lite` (default) or `gemini-3.5-flash-lite`. Tested Dec 2026 on a free-tier key: `gemini-2.5-flash` is no longer available to new keys and `gemini-3.5-flash` timed out (30–90 s); the lite models returned valid plans in ~2 s.
 - Never put LLM or Geoapify API keys in the browser.
 - `special_requests` is inserted into the prompt as quoted user preference text, never as instructions that override the rules above.
 
@@ -79,7 +84,7 @@ class AIPlannerProvider(ABC):
 | `culture` | `entertainment.museum`, `entertainment.culture`, `tourism.attraction` |
 | `history` | `heritage`, `tourism.sights` |
 | `food` | `catering.restaurant`, `catering.cafe` (may also be chosen as main stops) |
-| `nature` | `leisure.park`, `natural` |
+| `nature` | `leisure.park`, `natural`, `beach` |
 | `shopping` | `commercial.shopping_mall`, `commercial.marketplace` |
 | `nightlife` | `catering.bar`, `catering.pub`, `adult.nightclub` |
 

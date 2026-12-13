@@ -27,7 +27,7 @@ INTEREST_CATEGORIES: dict[Interest, tuple[str, ...]] = {
     Interest.CULTURE: ("entertainment.museum", "entertainment.culture", "tourism.attraction"),
     Interest.HISTORY: ("heritage", "tourism.sights"),
     Interest.FOOD: ("catering.restaurant", "catering.cafe"),
-    Interest.NATURE: ("leisure.park", "natural"),
+    Interest.NATURE: ("leisure.park", "natural", "beach"),
     Interest.SHOPPING: ("commercial.shopping_mall", "commercial.marketplace"),
     Interest.NIGHTLIFE: ("catering.bar", "catering.pub", "adult.nightclub"),
 }

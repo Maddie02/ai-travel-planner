@@ -150,11 +150,11 @@ def test_one_call_per_interest_plus_food_with_expected_params(
 
     assert set(params) == {
         "heritage,tourism.sights",
-        "leisure.park,natural",
+        "leisure.park,natural,beach",
         "catering.restaurant,catering.cafe",
     }
     assert params["heritage,tourism.sights"]["limit"] == str(MAX_ATTRACTIONS // 2)
-    assert params["leisure.park,natural"]["limit"] == str(MAX_ATTRACTIONS // 2)
+    assert params["leisure.park,natural,beach"]["limit"] == str(MAX_ATTRACTIONS // 2)
     assert params["catering.restaurant,catering.cafe"]["limit"] == str(MAX_FOOD_VENUES)
 
     for request_params in params.values():
@@ -274,6 +274,7 @@ def test_missing_optional_data_becomes_none_never_invented(
         (["entertainment.museum", "heritage"], [Interest.HISTORY], Category.HISTORY),
         (["entertainment.museum", "heritage"], [Interest.CULTURE], Category.CULTURE),
         (["leisure.park.garden"], [Interest.NATURE], Category.NATURE),
+        (["beach", "beach.beach_resort"], [Interest.NATURE], Category.NATURE),
         (["catering.bar"], [Interest.NIGHTLIFE], Category.NIGHTLIFE),
         # Matches an interest the user did not select: still categorized.
         (["commercial.marketplace"], [Interest.CULTURE], Category.SHOPPING),
