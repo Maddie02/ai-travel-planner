@@ -61,28 +61,32 @@ class AIPlannerProvider(ABC):
 
 1. **Resolve city** from `city_id` (Geoapify Place Details). Not found → `404 city_not_found`.
 2. **Compute day windows** per `TRIP_WIZARD_SPEC.md` (09:00–19:00 default; 60 min after arrival; 90 min before departure).
-3. **Fetch candidates** from Geoapify Places, limited to the city (`filter=place:<city_id>`), named places only, nearest to the city center first:
-   - Attractions: up to **40**, split evenly across the selected non-food interests (one call per interest), so a dense category such as bars cannot crowd out another such as parks.
+3. **Understand special requests** (only if `special_requests` is set): one small LLM call extracts named places ("Prado" → "Prado Museum") and place types (`beach`, `park`, `market`, `viewpoint`, `museum`). Named places are geocoded inside the city (only real places with confidence ≥ 0.8; "Prado" alone, a town, is rejected); for each place type the top 3 places are fetched. These candidates are marked `requested_for` and listed first; the LLM must include at least one per request.
+4. **Fetch candidates** from Geoapify Places, limited to the city (`filter=place:<city_id>`), named places only:
+   - Per interest, one call **per category** returns a pool (60 places; 150 for sparse categories such as museums and heritage), because Geoapify sorts by distance only and famous landmarks can be far down (Prado: #26 of Madrid museums; Fushimi Inari: #133 of Kyoto heritage).
+   - The pool is **ranked by importance**: a Wikidata link (+10), name translations (up to +5), memorials such as statues (−8), distance to the center (−0.3 per km). Verified on Madrid, Kyoto, Lisbon, and Bari: the top of each list is the city's real highlights.
+   - Attractions: up to **40**, split evenly across the selected non-food interests, so a dense category such as bars cannot crowd out another such as parks.
+   - Pools are best effort: Geoapify can take 10–20 s when a category has fewer places than requested, so pool calls time out after 6 s and are skipped; only if every category of an interest fails → `503 upstream_unavailable`. At most 4 Geoapify calls run at once (free plan: ~5 requests/second).
    - Food venues (`catering.restaurant`, `catering.cafe`): up to **15**, always fetched (lunch stops). If `food` is the only interest, up to **40**.
    - English names when available; missing address, opening hours, or website become `null`.
-   - Deduplicate by `place_id`; drop entries without a name or coordinates.
+   - Deduplicate by `place_id` (or same name within 150 m); drop entries without a name or coordinates.
    - No usable candidates → `404 no_places_found`.
-4. **Ask the LLM** to select and group places. Candidates are sent with short aliases (`p1`, `p2`, …) instead of long Geoapify IDs; the backend maps them back. This saves tokens and makes invented references trivial to detect.
-5. **Validate the selection:**
+5. **Ask the LLM** to select and group places. Candidates are sent with short aliases (`p1`, `p2`, …) instead of long Geoapify IDs; the backend maps them back. This saves tokens and makes invented references trivial to detect.
+6. **Validate the selection:**
    - Drop unknown refs and places already used on another day (add a warning).
    - Clamp `duration_minutes` to 30–180; default 60 if missing.
    - Missing days become empty days with a warning; extra days are ignored.
    - If **no** valid stop remains in the whole trip, retry the LLM call **once**; if it fails again → `502 llm_invalid_output`.
-6. **Schedule each day** (see below).
-7. **Route each day**: one Geoapify Routing call per day with the ordered stops as waypoints → per-leg duration/distance + geometry.
-8. **Assemble the response** with provider IDs, coordinates, times, warnings.
+7. **Schedule each day** (see below).
+8. **Route each day**: one Geoapify Routing call per day with the ordered stops as waypoints → per-leg duration/distance + geometry.
+9. **Assemble the response** with provider IDs, coordinates, times, warnings.
 
 ### Interest → Geoapify category mapping (initial)
 
 | Interest | Geoapify categories |
 | --- | --- |
 | `culture` | `entertainment.museum`, `entertainment.culture`, `tourism.attraction` |
-| `history` | `heritage`, `tourism.sights` |
+| `history` | `heritage`, `tourism.sights`, `religion.place_of_worship` |
 | `food` | `catering.restaurant`, `catering.cafe` (may also be chosen as main stops) |
 | `nature` | `leisure.park`, `natural`, `beach` |
 | `shopping` | `commercial.shopping_mall`, `commercial.marketplace` |
@@ -98,8 +102,8 @@ Per day, with the LLM-selected stops:
 2. **Order:** nearest neighbor from the start point using straight-line distance (haversine). This removes most zig-zagging; it is not globally optimal and does not need to be.
 3. **Lunch (optional):** if the LLM returned a `lunch_ref` and the day's window covers 12:00–14:00, insert it after the first stop that ends at or after 12:00 (if that is still before 14:00). Otherwise drop the lunch stop silently. Lunch does not count toward pace targets.
 4. **Times:** start at `window_start`; for each stop add the travel estimate and the visit duration.
-5. **Fit the window:** if a stop would end after `window_end`, drop it and all following stops, with a warning naming them. Never output an impossible timeline.
-6. **Route:** call Geoapify Routing once with the final ordered stops and recompute times from the real leg durations. If the day now overruns `window_end`, drop trailing stops (and their legs) with a warning.
+6. **Fit the window:** if a stop would end after `window_end`, drop it and all following stops, with a warning naming them. Never output an impossible timeline.
+7. **Route:** call Geoapify Routing once with the final ordered stops and recompute times from the real leg durations. If the day now overruns `window_end`, drop trailing stops (and their legs) with a warning.
 
 **Travel estimates for ordering and fallback** (straight-line distance × 1.3 detour factor):
 
@@ -289,7 +293,7 @@ Partial problems (a failed route, dropped stops, missing hours) are **not** erro
 - **Timeouts:** 10 s per Geoapify call, 30 s for the Gemini call. FE request timeout ~90 s.
 - **Retries:** only the single LLM retry described above. No retries on rate limits.
 - **Cost:** the MVP runs entirely on free tiers; no credit card is needed.
-  - **Geoapify** free plan (no card, production use allowed): enough for roughly 100+ trip generations per day with this design. When the daily quota is used up, requests fail until the next day (→ `503 upstream_unavailable`); nothing is charged. The Route Matrix API is deliberately not used because it is by far the most expensive call.
+  - **Geoapify** free plan (no card, production use allowed): about 20–45 credits for candidates plus about 1 per stop for routing per generation, so roughly 50+ trip generations per day. When the daily quota is used up, requests fail until the next day (→ `503 upstream_unavailable`); nothing is charged. The Route Matrix API is deliberately not used because it is by far the most expensive call.
   - **Gemini** free tier: rate-limited, not charged. Do **not** enable billing on the Google Cloud project. Free-tier prompts may be used by Google to improve its products; acceptable for a demo.
 - **API keys:** keep them in backend environment variables only. Use separate Geoapify keys for development and the demo so testing cannot use up the demo's daily quota.
 - **Attribution:** show "Powered by Geoapify" and the OpenStreetMap credit in the UI (required by the free plan).

@@ -10,6 +10,7 @@ from datetime import date
 from pydantic import BaseModel, Field
 
 from app.schemas.common import Budget, Category, Interest, Pace, Transport, TravelerType
+from app.services.trip_requests import TripRequests
 
 # --- Input ------------------------------------------------------------------
 
@@ -24,6 +25,7 @@ class PlanCandidate(BaseModel):
     is_food_venue: bool
     latitude: float
     longitude: float
+    requested_for: str | None = None  # Set if added to fulfil a special request.
 
 
 class PlanningDay(BaseModel):
@@ -92,6 +94,13 @@ class AIPlannerProvider(ABC):
 
     name: str
     model: str
+
+    @abstractmethod
+    async def extract_requests(self, special_requests: str, city_name: str) -> TripRequests:
+        """Named places and place types the traveler explicitly asks for (#61).
+
+        Same errors as `select_places`.
+        """
 
     @abstractmethod
     async def select_places(self, context: PlanningContext) -> PlanSelection:

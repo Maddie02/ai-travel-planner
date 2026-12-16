@@ -6,12 +6,18 @@ import httpx
 from fastapi import status
 from google import genai
 from google.genai import errors, types
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from app.core.config import Settings
 from app.core.exceptions import AppError
 from app.services.ai.base import AIPlannerProvider, PlanningContext, PlanSelection
-from app.services.ai.prompt import SYSTEM_INSTRUCTION, build_prompt
+from app.services.ai.prompt import (
+    EXTRACTION_INSTRUCTION,
+    SYSTEM_INSTRUCTION,
+    build_extraction_prompt,
+    build_prompt,
+)
+from app.services.trip_requests import TripRequests
 
 logger = logging.getLogger(__name__)
 
@@ -25,20 +31,38 @@ class GeminiPlannerProvider(AIPlannerProvider):
         self._http_client = http_client  # Tests inject a mock transport here.
         self._client: genai.Client | None = None
 
+    async def extract_requests(self, special_requests: str, city_name: str) -> TripRequests:
+        requests = await self._generate(
+            EXTRACTION_INSTRUCTION,
+            build_extraction_prompt(special_requests, city_name),
+            TripRequests,
+            temperature=0.0,
+        )
+
+        return requests.cleaned()
+
     async def select_places(self, context: PlanningContext) -> PlanSelection:
+        return await self._generate(
+            SYSTEM_INSTRUCTION, build_prompt(context), PlanSelection, temperature=0.4
+        )
+
+    async def _generate[Output: BaseModel](
+        self, instruction: str, prompt: str, schema: type[Output], temperature: float
+    ) -> Output:
+        """One structured-output call; the answer is parsed into `schema`."""
         client = self._get_client()
         config = types.GenerateContentConfig(
-            system_instruction=SYSTEM_INSTRUCTION,
+            system_instruction=instruction,
             response_mime_type="application/json",
-            response_schema=PlanSelection,
-            temperature=0.4,
+            response_schema=schema,
+            temperature=temperature,
             thinking_config=_thinking_off(self.model),
         )
 
         try:
             response = await client.aio.models.generate_content(
                 model=self.model,
-                contents=build_prompt(context),
+                contents=prompt,
                 config=config,
             )
         except errors.APIError as exc:
@@ -50,7 +74,7 @@ class GeminiPlannerProvider(AIPlannerProvider):
             logger.warning("Gemini network error: %s", type(exc).__name__)
             raise _unavailable() from None
 
-        return _parse(response)
+        return _parse(response, schema)
 
     def _get_client(self) -> genai.Client:
         # Created on first use so the app starts (and tests run) without a key.
@@ -75,14 +99,16 @@ def _thinking_off(model: str) -> types.ThinkingConfig:
     return types.ThinkingConfig(thinking_level=types.ThinkingLevel.MINIMAL)
 
 
-def _parse(response: types.GenerateContentResponse) -> PlanSelection:
-    if isinstance(response.parsed, PlanSelection):
+def _parse[Output: BaseModel](
+    response: types.GenerateContentResponse, schema: type[Output]
+) -> Output:
+    if isinstance(response.parsed, schema):
         return response.parsed
 
     try:
-        return PlanSelection.model_validate_json(response.text or "")
+        return schema.model_validate_json(response.text or "")
     except ValidationError:
-        logger.warning("Gemini returned output that does not match the PlanSelection schema")
+        logger.warning("Gemini returned output that does not match the %s schema", schema.__name__)
 
         raise AppError(
             "The AI returned an invalid itinerary.",

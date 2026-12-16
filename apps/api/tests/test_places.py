@@ -9,12 +9,16 @@ from app.schemas.common import Category, Interest
 from app.schemas.itinerary import Destination
 from app.services.geoapify import GeoapifyClient
 from app.services.places import (
+    DEFAULT_POOL_SIZE,
     FOOD_CATEGORIES,
+    INTEREST_CATEGORIES,
     MAX_ATTRACTIONS,
     MAX_FOOD_VENUES,
+    POOL_SIZES,
     fetch_candidates,
     resolve_city,
 )
+from app.services.trip_requests import PlaceType, TripRequests
 from tests.conftest import FakeGeoapify
 
 CITY_ID = "51lisbon-city-id"
@@ -139,7 +143,7 @@ def test_resolve_city_provider_failure_is_not_city_not_found(
 # --- fetch_candidates: requests ---------------------------------------------
 
 
-def test_one_call_per_interest_plus_food_with_expected_params(
+def test_one_call_per_category_plus_food_with_expected_params(
     geoapify_client: GeoapifyClient, fake_geoapify: FakeGeoapify
 ) -> None:
     fake_geoapify.handler = places_handler([place("a", ["tourism.sights"])], [])
@@ -149,12 +153,16 @@ def test_one_call_per_interest_plus_food_with_expected_params(
     params = {r.url.params["categories"]: dict(r.url.params) for r in fake_geoapify.requests}
 
     assert set(params) == {
-        "heritage,tourism.sights",
-        "leisure.park,natural,beach",
+        "heritage",
+        "tourism.sights",
+        "religion.place_of_worship",
+        "leisure.park",
+        "natural",
+        "beach",
         "catering.restaurant,catering.cafe",
     }
-    assert params["heritage,tourism.sights"]["limit"] == str(MAX_ATTRACTIONS // 2)
-    assert params["leisure.park,natural,beach"]["limit"] == str(MAX_ATTRACTIONS // 2)
+    assert params["heritage"]["limit"] == str(POOL_SIZES["heritage"])
+    assert params["tourism.sights"]["limit"] == str(DEFAULT_POOL_SIZE)
     assert params["catering.restaurant,catering.cafe"]["limit"] == str(MAX_FOOD_VENUES)
 
     for request_params in params.values():
@@ -171,20 +179,21 @@ def test_attraction_slots_are_split_evenly_and_never_exceed_the_maximum(
     geoapify_client: GeoapifyClient, fake_geoapify: FakeGeoapify, count: int
 ) -> None:
     interests = [i for i in Interest if i != Interest.FOOD][:count]
-    fake_geoapify.handler = places_handler([place("a", ["tourism.sights"])], [])
 
-    run(fetch_candidates(geoapify_client, LISBON, interests))
+    def handler(request: httpx.Request) -> httpx.Response:
+        category = request.url.params["categories"]
+        is_food = category == ",".join(FOOD_CATEGORIES)
+        features = [] if is_food else [place(f"{category}-{i}", [category]) for i in range(60)]
 
-    food = ",".join(FOOD_CATEGORIES)
-    limits = [
-        int(r.url.params["limit"])
-        for r in fake_geoapify.requests
-        if r.url.params["categories"] != food
-    ]
+        return httpx.Response(200, json={"type": "FeatureCollection", "features": features})
 
-    assert len(limits) == count
-    assert len(set(limits)) == 1
-    assert sum(limits) <= MAX_ATTRACTIONS
+    fake_geoapify.handler = handler
+
+    candidates = run(fetch_candidates(geoapify_client, LISBON, interests))
+    attractions = [c for c in candidates if not c.is_food_venue]
+
+    assert len(attractions) == (MAX_ATTRACTIONS // count) * count
+    assert len(attractions) <= MAX_ATTRACTIONS
 
 
 def test_food_only_makes_one_call_with_larger_limit(
@@ -209,7 +218,9 @@ def test_food_interest_is_fetched_once_not_as_an_attraction(
 
     assert categories == [
         "catering.restaurant,catering.cafe",
-        "entertainment.museum,entertainment.culture,tourism.attraction",
+        "entertainment.culture",
+        "entertainment.museum",
+        "tourism.attraction",
     ]
 
 
@@ -235,6 +246,7 @@ def test_candidate_is_normalized_from_provider_data(
         "address": "Some Street 1, Lisbon, Portugal",
         "opening_hours": "Tu-Su 10:00-18:00",
         "website": "https://example.org",
+        "requested_for": None,
     }
 
 
@@ -352,3 +364,214 @@ def test_provider_error_propagates(
         run(fetch_candidates(geoapify_client, LISBON, [Interest.HISTORY]))
 
     assert exc_info.value.code == "upstream_unavailable"
+
+
+# --- ranking (#61) ------------------------------------------------------------
+
+
+def ranked_names(
+    geoapify_client: GeoapifyClient, fake_geoapify: FakeGeoapify, features: list[dict[str, Any]]
+) -> list[str]:
+    fake_geoapify.handler = places_handler(features, [])
+    candidates = run(fetch_candidates(geoapify_client, LISBON, [Interest.HISTORY]))
+
+    return [c.name for c in candidates if not c.is_food_venue]
+
+
+def test_wikidata_landmark_ranks_before_closer_minor_places(
+    geoapify_client: GeoapifyClient, fake_geoapify: FakeGeoapify
+) -> None:
+    features = [
+        place("near", ["tourism.sights"], name_international={"en": "Near"}),
+        place(
+            "far",
+            ["tourism.sights"],
+            name_international={"en": "Landmark"},
+            lat=38.75,  # ~5 km from the center
+            wiki_and_media={"wikidata": "Q1"},
+        ),
+    ]
+
+    assert ranked_names(geoapify_client, fake_geoapify, features)[0] == "Landmark"
+
+
+def test_name_translations_raise_rank(
+    geoapify_client: GeoapifyClient, fake_geoapify: FakeGeoapify
+) -> None:
+    raw = {"name": "x", "name:en": "x", "name:de": "x", "name:fr": "x", "name:es": "x"}
+    features = [
+        place("plain", ["tourism.sights"], name_international={"en": "Plain"}),
+        place(
+            "famous",
+            ["tourism.sights"],
+            name_international={"en": "Famous"},
+            datasource={"raw": raw},
+        ),
+    ]
+
+    assert ranked_names(geoapify_client, fake_geoapify, features)[0] == "Famous"
+
+
+def test_memorials_rank_below_other_sights(
+    geoapify_client: GeoapifyClient, fake_geoapify: FakeGeoapify
+) -> None:
+    features = [
+        place(
+            "statue",
+            ["tourism.sights", "tourism.sights.memorial"],
+            name_international={"en": "Statue"},
+            wiki_and_media={"wikidata": "Q2"},
+        ),
+        place(
+            "museum",
+            ["entertainment.museum", "tourism.sights.memorial"],
+            name_international={"en": "Memorial Museum"},
+            wiki_and_media={"wikidata": "Q3"},
+        ),
+        place(
+            "square",
+            ["tourism.sights.square"],
+            name_international={"en": "Square"},
+            wiki_and_media={"wikidata": "Q4"},
+        ),
+    ]
+
+    names = ranked_names(geoapify_client, fake_geoapify, features)
+
+    assert names.index("Memorial Museum") < names.index("Statue")
+    assert names.index("Square") < names.index("Statue")
+
+
+def test_slow_category_is_skipped_not_fatal(
+    geoapify_client: GeoapifyClient, fake_geoapify: FakeGeoapify
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.params["categories"] == "heritage":
+            raise httpx.ReadTimeout("slow", request=request)
+
+        return places_handler([place("a", ["tourism.sights"])], [])(request)
+
+    fake_geoapify.handler = handler
+
+    candidates = run(fetch_candidates(geoapify_client, LISBON, [Interest.HISTORY]))
+
+    assert [c.place_id for c in candidates] == ["a"]
+
+
+def test_all_categories_of_an_interest_failing_is_unavailable(
+    geoapify_client: GeoapifyClient, fake_geoapify: FakeGeoapify
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.params["categories"] in INTEREST_CATEGORIES[Interest.HISTORY]:
+            raise httpx.ReadTimeout("slow", request=request)
+
+        return places_handler([place("a", ["tourism.sights"])], [])(request)
+
+    fake_geoapify.handler = handler
+
+    with pytest.raises(AppError) as exc_info:
+        run(fetch_candidates(geoapify_client, LISBON, [Interest.HISTORY, Interest.NATURE]))
+
+    assert exc_info.value.code == "upstream_unavailable"
+
+
+# --- requested places (#61) -----------------------------------------------------
+
+
+def geocode_result(**overrides: Any) -> dict[str, Any]:
+    """Geoapify geocode search result (format=json; shape verified against the live API)."""
+    result: dict[str, Any] = {
+        "place_id": "geo-prado",
+        "name": "Prado Museum",
+        "result_type": "amenity",
+        "category": "entertainment.museum",
+        "lat": 40.4138,
+        "lon": -3.6921,
+        "address_line2": "Calle de Ruiz de Alarcón 23, Madrid",
+        "rank": {"confidence": 1, "match_type": "full_match"},
+    }
+    result.update(overrides)
+
+    return result
+
+
+def requests_handler(
+    geocode: dict[str, Any] | None, beaches: list[dict[str, Any]] | None = None
+) -> Any:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/geocode/search":
+            return httpx.Response(200, json={"results": [geocode] if geocode else []})
+
+        if request.url.params["categories"] == "beach":
+            return httpx.Response(200, json={"features": beaches or []})
+
+        return places_handler([place("a", ["tourism.sights"])], [])(request)
+
+    return handler
+
+
+def test_named_place_is_looked_up_in_the_city_and_listed_first(
+    geoapify_client: GeoapifyClient, fake_geoapify: FakeGeoapify
+) -> None:
+    fake_geoapify.handler = requests_handler(geocode_result())
+    requests = TripRequests(place_names=["Prado Museum"])
+
+    candidates = run(fetch_candidates(geoapify_client, LISBON, [Interest.HISTORY], requests))
+
+    assert candidates[0].name == "Prado Museum"
+    assert candidates[0].requested_for == "Prado Museum"
+    assert candidates[0].category == Category.CULTURE
+
+    geocode = next(r for r in fake_geoapify.requests if r.url.path == "/v1/geocode/search")
+
+    assert geocode.url.params["text"] == "Prado Museum"
+    assert geocode.url.params["filter"] == f"place:{CITY_ID}"
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        None,
+        geocode_result(result_type="city", name="Prado"),  # "Prado" alone is a town
+        geocode_result(rank={"confidence": 0.5}),  # weak match ("Eiffel Tower" in Madrid)
+        geocode_result(rank={}),
+    ],
+)
+def test_unconfident_named_places_are_ignored(
+    geoapify_client: GeoapifyClient, fake_geoapify: FakeGeoapify, result: dict[str, Any] | None
+) -> None:
+    fake_geoapify.handler = requests_handler(result)
+    requests = TripRequests(place_names=["Prado"])
+
+    candidates = run(fetch_candidates(geoapify_client, LISBON, [Interest.HISTORY], requests))
+
+    assert all(c.requested_for is None for c in candidates)
+
+
+def test_requested_place_also_in_pool_appears_once_as_requested(
+    geoapify_client: GeoapifyClient, fake_geoapify: FakeGeoapify
+) -> None:
+    fake_geoapify.handler = requests_handler(
+        geocode_result(place_id="a", name="Place a", lat=38.7, lon=-9.1)
+    )
+    requests = TripRequests(place_names=["Place a"])
+
+    candidates = run(fetch_candidates(geoapify_client, LISBON, [Interest.HISTORY], requests))
+    matches = [c for c in candidates if c.place_id == "a"]
+
+    assert len(matches) == 1
+    assert matches[0].requested_for == "Place a"
+
+
+def test_requested_place_type_adds_top_places_of_that_type(
+    geoapify_client: GeoapifyClient, fake_geoapify: FakeGeoapify
+) -> None:
+    beaches = [place(f"b{i}", ["beach"], name_international={"en": f"Beach {i}"}) for i in range(5)]
+    fake_geoapify.handler = requests_handler(None, beaches)
+    requests = TripRequests(place_types=[PlaceType.BEACH])
+
+    candidates = run(fetch_candidates(geoapify_client, LISBON, [Interest.HISTORY], requests))
+    requested = [c for c in candidates if c.requested_for == "beach"]
+
+    assert [c.name for c in requested] == ["Beach 0", "Beach 1", "Beach 2"]
+    assert candidates[:3] == requested

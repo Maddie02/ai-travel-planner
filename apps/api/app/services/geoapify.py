@@ -5,6 +5,7 @@ module therefore never logs URLs or raw httpx exceptions, and silences httpx's o
 logging.
 """
 
+import asyncio
 import logging
 from typing import Any
 
@@ -21,6 +22,9 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 GEOAPIFY_BASE_URL = "https://api.geoapify.com"
+
+# The free plan allows ~5 requests/second; a trip makes several parallel Places calls.
+MAX_CONCURRENT_REQUESTS = 4
 
 
 class GeoapifyBadRequestError(AppError):
@@ -42,9 +46,14 @@ class GeoapifyClient:
     def __init__(self, http: httpx.AsyncClient, settings: Settings) -> None:
         self._http = http
         self._settings = settings
+        self._slots = asyncio.Semaphore(MAX_CONCURRENT_REQUESTS)
 
-    async def get(self, path: str, params: dict[str, Any]) -> dict[str, Any]:
+    async def get(
+        self, path: str, params: dict[str, Any], timeout: float | None = None
+    ) -> dict[str, Any]:
         """GET a Geoapify endpoint and return the JSON body.
+
+        `timeout` overrides the configured timeout (seconds) for this call.
 
         Errors are mapped to the API error contract:
         - missing or rejected key -> 500 configuration_error
@@ -55,11 +64,12 @@ class GeoapifyClient:
         api_key = self._settings.require_geoapify_key()
 
         try:
-            response = await self._http.get(
-                f"{GEOAPIFY_BASE_URL}{path}",
-                params={**params, "apiKey": api_key},
-                timeout=self._settings.geoapify_timeout_seconds,
-            )
+            async with self._slots:
+                response = await self._http.get(
+                    f"{GEOAPIFY_BASE_URL}{path}",
+                    params={**params, "apiKey": api_key},
+                    timeout=timeout or self._settings.geoapify_timeout_seconds,
+                )
         except httpx.TimeoutException:
             logger.warning("Geoapify %s timed out", path)
             raise _unavailable() from None

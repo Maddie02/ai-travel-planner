@@ -7,6 +7,7 @@ from app.services.ai.base import (
     PlanSelection,
     SelectedStop,
 )
+from app.services.trip_requests import TripRequests, keyword_place_types
 
 FAKE_DURATION_MINUTES = 60
 
@@ -16,6 +17,10 @@ class FakePlannerProvider(AIPlannerProvider):
 
     name = "fake"
     model = "fake-planner"
+
+    async def extract_requests(self, special_requests: str, city_name: str) -> TripRequests:
+        """Keyword match for place types only; named places need a real LLM."""
+        return TripRequests(place_types=keyword_place_types(special_requests)).cleaned()
 
     async def select_places(self, context: PlanningContext) -> PlanSelection:
         main = [c for c in context.candidates if not c.is_food_venue]
