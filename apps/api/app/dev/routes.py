@@ -19,6 +19,7 @@ from app.schemas.itinerary import Destination, GenerateTripRequest, utc_today
 from app.services.ai.base import PlanSelection
 from app.services.ai.context import FULL_DAY_MINUTES, build_planning_context
 from app.services.places import Candidate, fetch_candidates, resolve_city
+from app.services.trip_requests import TripRequests
 
 router = APIRouter(prefix="/dev", tags=["dev"], include_in_schema=False)
 
@@ -85,6 +86,8 @@ class DevPlanResponse(ResponseModel):
     model: str
     seconds: float
     candidate_count: int
+    requests: TripRequests
+    requested_found: list[str]  # "Prado Museum -> Prado Museum", "beach -> Pane e Pomodoro"
     days: list[PlannedDay]
     unmet_requests: list[str]
     raw: PlanSelection
@@ -110,7 +113,12 @@ async def debug_plan(
         raise RequestValidationError(exc.errors()) from None
 
     city = await resolve_city(geoapify, request.city_id)
-    candidates = await fetch_candidates(geoapify, city, request.interests)
+    requests = TripRequests()
+
+    if request.special_requests:
+        requests = await planner.extract_requests(request.special_requests, city.name)
+
+    candidates = await fetch_candidates(geoapify, city, request.interests, requests)
 
     # Until the day windows exist (#40), every day is a full 09:00-19:00 day.
     day_minutes = [(start + timedelta(days=i), FULL_DAY_MINUTES) for i in range(body.days)]
@@ -159,6 +167,8 @@ async def debug_plan(
         model=planner.model,
         seconds=seconds,
         candidate_count=len(candidates),
+        requests=requests,
+        requested_found=[f"{c.requested_for} -> {c.name}" for c in candidates if c.requested_for],
         days=days,
         unmet_requests=selection.unmet_requests,
         raw=selection,
