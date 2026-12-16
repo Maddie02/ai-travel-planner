@@ -15,6 +15,7 @@ from app.services.ai.base import PlanSelection
 from app.services.ai.factory import create_planner_provider
 from app.services.ai.fake import FakePlannerProvider
 from app.services.ai.gemini import GeminiPlannerProvider
+from app.services.trip_requests import PlaceType, TripRequests
 from tests.test_ai_context import planning_context
 
 TEST_GEMINI_KEY = "test-gemini-key"
@@ -246,3 +247,38 @@ def test_unmet_requests_default_to_empty_when_missing() -> None:
     provider, _ = provider_with(lambda _: gemini_text_response(json.dumps(answer)))
 
     assert select(provider).unmet_requests == []
+
+
+# --- Request extraction (#61) -------------------------------------------------
+
+
+def test_gemini_extracts_requests_with_structured_output() -> None:
+    answer = {"place_names": ["Prado Museum", " prado museum "], "place_types": ["beach"]}
+    provider, fake = provider_with(lambda _: gemini_text_response(json.dumps(answer)))
+
+    requests = asyncio.run(provider.extract_requests("Prado and the sea please", "Madrid"))
+
+    assert requests == TripRequests(place_names=["Prado Museum"], place_types=[PlaceType.BEACH])
+
+    body = json.loads(fake.requests[0].content)
+
+    assert "place_types" in json.dumps(body["generationConfig"])
+    assert "Prado and the sea please" in json.dumps(body["contents"])
+
+
+def test_gemini_extraction_invalid_output_is_llm_invalid_output() -> None:
+    answer = {"place_types": ["castle"]}  # not an allowed place type
+    provider, _ = provider_with(lambda _: gemini_text_response(json.dumps(answer)))
+
+    with pytest.raises(AppError) as exc_info:
+        asyncio.run(provider.extract_requests("castles", "Madrid"))
+
+    assert exc_info.value.code == "llm_invalid_output"
+
+
+def test_fake_provider_extracts_place_types_by_keyword() -> None:
+    requests = asyncio.run(
+        FakePlannerProvider().extract_requests("Seaside and the Prado please", "Madrid")
+    )
+
+    assert requests == TripRequests(place_types=[PlaceType.BEACH])

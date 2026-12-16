@@ -86,6 +86,7 @@ def alias_candidates(candidates: list[Candidate]) -> list[PlanCandidate]:
             is_food_venue=candidate.is_food_venue,
             latitude=candidate.latitude,
             longitude=candidate.longitude,
+            requested_for=candidate.requested_for,
         )
         for index, candidate in enumerate(candidates, start=1)
     ]
