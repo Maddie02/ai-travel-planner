@@ -182,18 +182,14 @@
             throw new Error(`${res.status} ${data.code}: ${data.message} ${fields}`);
           }
 
-          const used = data.days.flatMap((d) => d.stops.map((s) => s.ref));
-          const unknown = data.days.flatMap((d) => d.stops.filter((s) => !s.name)).length;
-          const repeats = used.length - new Set(used).size;
 
           $("status").innerHTML = `<p class="summary"><strong>${esc(data.provider)} / ${esc(data.model)}</strong> · AI call ${data.seconds}s · ${data.candidate_count} candidates sent<br/>
-            <span>unknown refs: ${unknown}</span><span>repeated places: ${repeats}</span>
-            <span class="muted">(both should be 0; times, order and routes come in later issues)</span></p>
+            <span class="muted">AI answer validated (#39); times, order and routes come in later issues</span></p>
             ${data.requests.place_names.length || data.requests.place_types.length
               ? `<p>Requests understood: names [${data.requests.place_names.map(esc).join(", ")}], types [${data.requests.place_types.map(esc).join(", ")}]<br/>
                  Added for them: ${data.requested_found.length ? data.requested_found.map(esc).join("; ") : '<span class="error">nothing found</span>'}</p>`
               : ""}
-            ${data.unmet_requests.length ? `<p class="error">Unmet requests: ${data.unmet_requests.map(esc).join("; ")}</p>` : ""}`;
+            ${data.warnings.length ? `<p class="error">Warnings: ${data.warnings.map(esc).join("; ")}</p>` : ""}`;
 
           $("result").innerHTML = data.days.map((d) => `
             <h3>Day ${d.day_number}: ${esc(d.theme)} <span class="muted">(target ${esc(d.target)} stops, got ${d.stops.length})</span></h3>
@@ -201,13 +197,13 @@
               <tr><th>Ref</th><th>Place</th><th>Category</th><th>Minutes</th><th>Why</th></tr>
               ${d.stops.map((s) => `<tr>
                 <td>${esc(s.ref)}</td>
-                <td>${s.name ? esc(s.name) : '<span class="error">not a candidate!</span>'}</td>
-                <td>${esc(s.category ?? "")}</td>
+                <td>${esc(s.name)}</td>
+                <td>${esc(s.category)}</td>
                 <td>${s.duration_minutes}</td>
                 <td>${esc(s.reason)}</td></tr>`).join("")}
             </table>
             <p>Lunch: ${d.lunch ? esc(d.lunch) : '<span class="muted">none</span>'}</p>`).join("") +
-            `<details><summary>Raw AI answer</summary><pre>${esc(JSON.stringify(data.raw, null, 2))}</pre></details>`;
+            `<details><summary>Validated selection (JSON)</summary><pre>${esc(JSON.stringify(data.raw, null, 2))}</pre></details>`;
         } catch (e) {
           $("status").innerHTML = `<p class="error">${esc(e.message)}</p>`;
         } finally {

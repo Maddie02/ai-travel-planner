@@ -72,11 +72,13 @@ class AIPlannerProvider(ABC):
    - Deduplicate by `place_id` (or same name within 150 m); drop entries without a name or coordinates.
    - No usable candidates → `404 no_places_found`.
 5. **Ask the LLM** to select and group places. Candidates are sent with short aliases (`p1`, `p2`, …) instead of long Geoapify IDs; the backend maps them back. This saves tokens and makes invented references trivial to detect.
-6. **Validate the selection:**
-   - Drop unknown refs and places already used on another day (add a warning).
-   - Clamp `duration_minutes` to 30–180; default 60 if missing.
-   - Missing days become empty days with a warning; extra days are ignored.
-   - If **no** valid stop remains in the whole trip, retry the LLM call **once**; if it fails again → `502 llm_invalid_output`.
+6. **Validate the selection** (`app/services/ai/validation.py`):
+   - Unknown refs are dropped (one warning with the count); a place used twice is kept once (warning).
+   - `duration_minutes` is clamped to 30–180; 60 if missing.
+   - An invalid lunch (unknown, not a food venue, or already used) is ignored without a warning.
+   - Missing days become empty days (warning only if the day had a stop target); extra or duplicate days are ignored.
+   - `unmet_requests` (max 5) and requested places the LLM did not use become warnings.
+   - If **no** valid stop remains in the whole trip, or the answer is unreadable, the LLM is asked **once** more; a second failure → `502 llm_invalid_output`. Busy, timeout, and key errors are not retried.
 7. **Schedule each day** (see below).
 8. **Route each day**: one Geoapify Routing call per day with the ordered stops as waypoints → per-leg duration/distance + geometry.
 9. **Assemble the response** with provider IDs, coordinates, times, warnings.
