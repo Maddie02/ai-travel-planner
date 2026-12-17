@@ -1,7 +1,7 @@
 """Provider-independent AI planning types and interface (see docs/AI_PLANNING_ARCHITECTURE.md).
 
 The LLM only sees candidates by short alias (`p1`, `p2`, ...) and must answer with those
-aliases. Mapping aliases back to real places and validating the answer happens in #39.
+aliases. Mapping aliases back to real places and validating the answer: `validation.py`.
 """
 
 from abc import ABC, abstractmethod
@@ -62,7 +62,9 @@ class PlanningContext(BaseModel):
 
 class SelectedStop(BaseModel):
     ref: str = Field(description="Alias of a candidate, e.g. 'p3'. Only given refs are allowed.")
-    duration_minutes: int = Field(description="Suggested visit duration in minutes.")
+    duration_minutes: int | None = Field(
+        default=None, description="Suggested visit duration in minutes."
+    )
     reason: str = Field(description="One short sentence: why this stop fits the traveler.")
 
 
