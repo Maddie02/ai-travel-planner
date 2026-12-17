@@ -134,26 +134,53 @@ def test_exactly_one_hour_window_is_allowed() -> None:
 
 
 @pytest.mark.parametrize(
-    ("transport", "minutes"),
-    [(Transport.WALKING, 18), (Transport.PUBLIC_TRANSPORT, 6), (Transport.DRIVING, 4)],
+    ("km_apart", "transport", "expected"),
+    [
+        # 1 km apart -> 1.3 km: walk 18 min; transit 15 + 6 = 21 (walk wins); car 10 + 4 = 14.
+        (1.0, Transport.WALKING, (18, Transport.WALKING)),
+        (1.0, Transport.PUBLIC_TRANSPORT, (18, Transport.WALKING)),
+        (1.0, Transport.DRIVING, (14, Transport.DRIVING)),
+        # 4 km apart -> 5.2 km: walk 70 min; transit 15 + 21 = 36; car 10 + 13 = 23.
+        (4.0, Transport.WALKING, (70, Transport.WALKING)),
+        (4.0, Transport.PUBLIC_TRANSPORT, (36, Transport.PUBLIC_TRANSPORT)),
+        (4.0, Transport.DRIVING, (23, Transport.DRIVING)),
+        # 0.5 km apart -> 0.65 km: walk 9 min beats car 10 + 2 = 12.
+        (0.5, Transport.DRIVING, (9, Transport.WALKING)),
+    ],
 )
-def test_travel_estimate_uses_detour_factor_and_mode_speed(
-    transport: Transport, minutes: int
+def test_travel_estimate_takes_faster_of_walking_and_chosen_transport(
+    km_apart: float, transport: Transport, expected: tuple[int, Transport]
 ) -> None:
-    a, b = place("a"), place("b", km_north=1.0)
+    a, b = place("a"), place("b", km_north=km_apart)
     km = haversine_km(a.latitude, a.longitude, b.latitude, b.longitude)
 
-    result_minutes, meters = estimate_travel(
-        a.latitude, a.longitude, b.latitude, b.longitude, transport
-    )
+    estimate = estimate_travel(a.latitude, a.longitude, b.latitude, b.longitude, transport)
 
-    assert km == pytest.approx(1.0, rel=0.01)
-    assert meters == round(km * 1.3 * 1000)
-    assert result_minutes == minutes
+    assert km == pytest.approx(km_apart, rel=0.01)
+    assert estimate.meters == round(km * 1.3 * 1000)
+    assert (estimate.minutes, estimate.mode) == expected
 
 
-def test_travel_estimate_for_same_place_is_zero() -> None:
-    assert estimate_travel(LAT, LON, LAT, LON, Transport.WALKING) == (0, 0)
+def test_travel_estimate_for_same_place_is_zero_walking() -> None:
+    estimate = estimate_travel(LAT, LON, LAT, LON, Transport.PUBLIC_TRANSPORT)
+
+    assert estimate == (0, 0, Transport.WALKING)
+
+
+def test_legs_on_public_transport_trip_walk_short_hops_and_ride_long_ones() -> None:
+    a, near, far = place("a"), place("near", km_north=1.0), place("far", km_north=5.0)
+
+    day = schedule_day(vday([(a, 60), (near, 60), (far, 60)]), window(), Transport.PUBLIC_TRANSPORT)
+
+    assert [(leg.mode, leg.duration_minutes) for leg in day.legs] == [
+        (Transport.WALKING, 18),
+        (Transport.PUBLIC_TRANSPORT, 36),
+    ]
+    assert times(day.stops) == [
+        ("a", "09:00", "10:00"),
+        ("near", "10:30", "11:30"),
+        ("far", "12:15", "13:15"),
+    ]
 
 
 # --- Scheduling --------------------------------------------------------------------
@@ -347,6 +374,7 @@ def routed(minutes: int) -> ScheduledLeg:
     return ScheduledLeg(
         from_place_id="x",
         to_place_id="y",
+        mode=Transport.WALKING,
         duration_minutes=minutes,
         distance_meters=minutes * 75,
         source=LegSource.ROUTING,

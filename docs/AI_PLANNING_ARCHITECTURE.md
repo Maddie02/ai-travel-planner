@@ -109,11 +109,13 @@ Per day, with the LLM-selected stops:
 
 **Travel estimates for ordering and fallback** (straight-line distance × 1.3 detour factor):
 
-| Transport | Geoapify routing mode | Fallback speed |
-| --- | --- | --- |
-| `walking` | `walk` | 4.5 km/h |
-| `public_transport` | `approximated_transit` (based on OSM transit data, not live timetables) | 15 km/h |
-| `driving` | `drive` | 25 km/h |
+| Transport | Geoapify routing mode | Fallback speed | Fixed overhead per leg |
+| --- | --- | --- | --- |
+| `walking` | `walk` | 4.5 km/h | — |
+| `public_transport` | `approximated_transit` (based on OSM transit data, not live timetables) | 15 km/h | 15 min (walk to the stop, wait, walk from the stop) |
+| `driving` | `drive` | 25 km/h | 10 min (parking, walk to the entrance) |
+
+Each leg uses whichever is faster: walking, or the chosen transport including its overhead. Short hops are therefore walked even on public transport (up to ~1.6 km) or driving (up to ~0.9 km) trips, and the leg's `mode` is `walking`. Routing (step 6) should request a walking route for those legs.
 
 If a routing call fails or returns no route, keep the stops, use the fallback estimate for the legs (`source: "straight_line"`), set `route_geometry` to `null`, and add a warning. Never label any travel time as live or timetable-based.
 
@@ -263,7 +265,7 @@ All IDs, coordinates, and times above are **illustrative only**.
 - `is_meal_stop`: `true` for the inserted lunch stop.
 - `address`, `opening_hours`, `website`: `null` when the provider has no data. `opening_hours` is raw, unverified provider text; FE shows "Hours (unverified)" or "Hours unknown".
 - External link: FE builds an "Open in map" link from the coordinates; `website` is shown additionally when present.
-- `travel_legs`: `visits.length - 1` items, in order. `mode` is the user's transport choice; `source` is `routing` or `straight_line` (fallback estimate). All values are estimates.
+- `travel_legs`: `visits.length - 1` items, in order. `mode` is how the leg is travelled: the user's transport choice, or `walking` for short hops (see Scheduling); `source` is `routing` or `straight_line` (fallback estimate). All values are estimates.
 - `route_geometry`: GeoJSON `MultiLineString`, one line per leg, or `null` if routing was unavailable.
 - `meta`: which LLM produced the plan (useful for later provider comparisons).
 

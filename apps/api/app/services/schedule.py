@@ -235,6 +235,9 @@ class ScheduledLeg(BaseModel):
 
     from_place_id: str
     to_place_id: str
+    # How this leg is travelled. Usually the traveler's choice, but short hops are walked
+    # even on public transport or driving trips (see `geo.estimate_travel`).
+    mode: Transport
     duration_minutes: int  # Exact estimate, not rounded to a slot.
     distance_meters: int
     source: LegSource
@@ -309,7 +312,8 @@ def schedule_day(
     2. Round each visit duration up to a slot, then order the stops by nearest neighbor
        starting at the LLM's first stop.
     3. Insert lunch (if the LLM chose one) after the first stop ending in 12:00-14:00.
-    4. Estimate each leg from straight-line distance (`geo.estimate_travel`).
+    4. Estimate each leg from straight-line distance (`geo.estimate_travel`); short hops
+       are walked even on public transport or driving trips.
     5. Assign times from `window.start`; drop the first stop that would end after
        `window.end` and every stop after it, with a warning naming them.
 
@@ -478,8 +482,11 @@ def _fit(
 
 
 def _estimated_leg(a: ScheduledStop, b: ScheduledStop, transport: Transport) -> ScheduledLeg:
-    """Straight-line travel estimate from stop `a` to stop `b` (`source: straight_line`)."""
-    minutes, meters = estimate_travel(
+    """Straight-line travel estimate from stop `a` to stop `b` (`source: straight_line`).
+
+    The leg's `mode` may be walking even if `transport` is not (short hops).
+    """
+    estimate = estimate_travel(
         a.candidate.latitude,
         a.candidate.longitude,
         b.candidate.latitude,
@@ -490,8 +497,9 @@ def _estimated_leg(a: ScheduledStop, b: ScheduledStop, transport: Transport) -> 
     return ScheduledLeg(
         from_place_id=a.candidate.place_id,
         to_place_id=b.candidate.place_id,
-        duration_minutes=minutes,
-        distance_meters=meters,
+        mode=estimate.mode,
+        duration_minutes=estimate.minutes,
+        distance_meters=estimate.meters,
         source=LegSource.STRAIGHT_LINE,
     )
 
