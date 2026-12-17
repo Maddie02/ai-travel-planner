@@ -102,10 +102,10 @@ Per day, with the LLM-selected stops:
 
 1. **Start point:** the LLM's first stop for the day. (There is no hotel input in the MVP.)
 2. **Order:** nearest neighbor from the start point using straight-line distance (haversine). This removes most zig-zagging; it is not globally optimal and does not need to be.
-3. **Lunch (optional):** if the LLM returned a `lunch_ref` and the day's window covers 12:00–14:00, insert it after the first stop that ends at or after 12:00 (if that is still before 14:00). Otherwise drop the lunch stop silently. Lunch does not count toward pace targets.
-4. **Times:** start at `window_start`; for each stop add the travel estimate and the visit duration.
-6. **Fit the window:** if a stop would end after `window_end`, drop it and all following stops, with a warning naming them. Never output an impossible timeline.
-7. **Route:** call Geoapify Routing once with the final ordered stops and recompute times from the real leg durations. If the day now overruns `window_end`, drop trailing stops (and their legs) with a warning.
+3. **Lunch (optional):** if the LLM returned a `lunch_ref` and the day's window covers 12:00–14:00, insert it after the first stop that ends at or after 12:00 (if that is still before 14:00). Otherwise drop the lunch stop silently. Lunch takes 90 minutes (120 for a `relaxed` pace or `premium` budget) and does not count toward pace targets. Once inserted, lunch is kept; main stops after it are dropped first if the day overruns.
+4. **Times:** start at `window_start`; for each stop add the travel estimate and the visit duration. All times use 15-minute slots: window starts round up, window ends round down, visit durations round up, and each stop starts at the next slot after arriving (so travel gets a little slack).
+5. **Fit the window:** if a stop would end after `window_end`, drop it and all following stops, with a warning naming them. Never output an impossible timeline.
+6. **Route:** call Geoapify Routing once with the final ordered stops and recompute times from the real leg durations. If the day now overruns `window_end`, drop trailing stops (and their legs) with a warning.
 
 **Travel estimates for ordering and fallback** (straight-line distance × 1.3 detour factor):
 
@@ -220,8 +220,8 @@ Field rules: see `TRIP_WIZARD_SPEC.md`.
           "latitude": 38.712,
           "longitude": -9.131,
           "address": null,
-          "start_time": "15:12",
-          "end_time": "16:12",
+          "start_time": "15:15",
+          "end_time": "16:15",
           "duration_minutes": 60,
           "description": "A quieter spot with views over the old town.",
           "opening_hours": null,
