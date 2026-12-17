@@ -16,9 +16,20 @@ from pydantic import ValidationError
 from app.api.deps import GeoapifyDep, PlannerDep
 from app.schemas.common import Interest, ResponseModel
 from app.schemas.itinerary import Destination, GenerateTripRequest, utc_today
-from app.services.ai.context import FULL_DAY_MINUTES, build_planning_context
-from app.services.ai.validation import ValidatedSelection, select_validated_places
+from app.services.ai.context import build_planning_context
+from app.services.ai.validation import (
+    ValidatedDay,
+    ValidatedSelection,
+    select_validated_places,
+)
 from app.services.places import Candidate, fetch_candidates, resolve_city
+from app.services.schedule import (
+    ScheduledDay,
+    ScheduledLeg,
+    day_windows,
+    lunch_minutes,
+    schedule_trip,
+)
 from app.services.trip_requests import TripRequests
 
 router = APIRouter(prefix="/dev", tags=["dev"], include_in_schema=False)
@@ -51,10 +62,12 @@ async def debug_candidates(
 
 
 class DevPlanRequest(ResponseModel):
-    """Trip preferences for the dev page. Dates are generated; every day is a full day."""
+    """Trip preferences for the dev page. Dates are generated (start in 30 days)."""
 
     city_id: str
     days: int
+    arrival_time: str | None = None
+    departure_time: str | None = None
     interests: list[str]
     pace: str
     traveler_type: str = "couple"
@@ -65,20 +78,27 @@ class DevPlanRequest(ResponseModel):
     special_requests: str | None = None
 
 
-class PlannedStop(ResponseModel):
+class TimelineStop(ResponseModel):
+    start: str
+    end: str
     ref: str
     name: str
     category: str
     duration_minutes: int
+    is_meal_stop: bool
+    travel_before: str | None  # "18 min walking, ~1.3 km" (straight-line estimate)
     reason: str
 
 
 class PlannedDay(ResponseModel):
     day_number: int
     theme: str
+    window: str
     target: str
-    stops: list[PlannedStop]
+    selected: int  # Main stops the AI picked (before scheduling).
     lunch: str | None
+    timeline: list[TimelineStop]
+    warnings: list[str]
 
 
 class DevPlanResponse(ResponseModel):
@@ -97,7 +117,7 @@ class DevPlanResponse(ResponseModel):
 async def debug_plan(
     body: DevPlanRequest, geoapify: GeoapifyDep, planner: PlannerDep
 ) -> DevPlanResponse:
-    """Candidates (#37, #61) + validated AI selection (#38, #39). Scheduling comes in #40."""
+    """Candidates (#37, #61) + validated AI selection (#38, #39) + day schedule (#40)."""
     start = utc_today() + timedelta(days=30)
 
     try:
@@ -120,8 +140,10 @@ async def debug_plan(
 
     candidates = await fetch_candidates(geoapify, city, request.interests, requests)
 
-    # Until the day windows exist (#40), every day is a full 09:00-19:00 day.
-    day_minutes = [(start + timedelta(days=i), FULL_DAY_MINUTES) for i in range(body.days)]
+    windows = day_windows(
+        request.start_date, request.end_date, request.arrival_time, request.departure_time
+    )
+    day_minutes = [(window.date, window.minutes) for window in windows]
     context = build_planning_context(request, city, candidates, day_minutes)
     targets = {d.day_number: f"{d.target_min_stops}-{d.target_max_stops}" for d in context.days}
 
@@ -129,24 +151,13 @@ async def debug_plan(
     selection = await select_validated_places(planner, context)
     seconds = round(time.perf_counter() - started, 1)
 
+    scheduled = schedule_trip(
+        selection, windows, request.transport, lunch_minutes(request.pace, request.budget)
+    )
+    selected = {day.day_number: day for day in selection.days}
     days = [
-        PlannedDay(
-            day_number=day.day_number,
-            theme=day.theme,
-            target=targets.get(day.day_number, "?"),
-            stops=[
-                PlannedStop(
-                    ref=stop.candidate.ref,
-                    name=stop.candidate.name,
-                    category=stop.candidate.category.value,
-                    duration_minutes=stop.duration_minutes,
-                    reason=stop.reason,
-                )
-                for stop in day.stops
-            ],
-            lunch=day.lunch.name if day.lunch else None,
-        )
-        for day in selection.days
+        _planned_day(day, targets.get(day.day_number, "?"), selected.get(day.day_number))
+        for day in scheduled
     ]
 
     return DevPlanResponse(
@@ -160,3 +171,40 @@ async def debug_plan(
         warnings=selection.warnings,
         raw=selection,
     )
+
+
+def _planned_day(day: ScheduledDay, target: str, chosen: ValidatedDay | None) -> PlannedDay:
+    timeline = []
+
+    for index, stop in enumerate(day.stops):
+        leg = day.legs[index - 1] if index > 0 else None
+        timeline.append(
+            TimelineStop(
+                start=stop.start_time,
+                end=stop.end_time,
+                ref=stop.candidate.ref,
+                name=stop.candidate.name,
+                category=stop.candidate.category.value,
+                duration_minutes=stop.duration_minutes,
+                is_meal_stop=stop.is_meal_stop,
+                travel_before=_travel_text(leg) if leg else None,
+                reason=stop.reason,
+            )
+        )
+
+    return PlannedDay(
+        day_number=day.day_number,
+        theme=day.theme,
+        window=f"{day.window.start_time}-{day.window.end_time}",
+        target=target,
+        selected=len(chosen.stops) if chosen else 0,
+        lunch=chosen.lunch.name if chosen and chosen.lunch else None,
+        timeline=timeline,
+        warnings=day.warnings,
+    )
+
+
+def _travel_text(leg: ScheduledLeg) -> str:
+    mode = leg.mode.value.replace("_", " ")
+
+    return f"{leg.duration_minutes} min {mode}, ~{leg.distance_meters / 1000:.1f} km"

@@ -7,7 +7,6 @@ venues -> deduplicate. The LLM may only choose from these candidates (#38).
 
 import asyncio
 import logging
-import math
 from typing import Any
 
 from fastapi import status
@@ -16,6 +15,7 @@ from pydantic import BaseModel
 from app.core.exceptions import AppError
 from app.schemas.common import Category, Interest
 from app.schemas.itinerary import Destination
+from app.services.geo import haversine_km
 from app.services.geoapify import GeoapifyBadRequestError, GeoapifyClient
 from app.services.trip_requests import PLACE_TYPE_CATEGORIES, TripRequests
 
@@ -371,7 +371,7 @@ def _importance(props: dict[str, Any], candidate: Candidate, city: Destination) 
     ):
         score -= 8
 
-    score -= 0.3 * _distance_km(
+    score -= 0.3 * haversine_km(
         candidate.latitude, candidate.longitude, city.latitude, city.longitude
     )
 
@@ -383,7 +383,7 @@ def _add_unique(candidates: list[Candidate], candidate: Candidate) -> bool:
     for existing in candidates:
         same_id = existing.place_id == candidate.place_id
         same_place = existing.name.casefold() == candidate.name.casefold() and (
-            _distance_km(
+            haversine_km(
                 existing.latitude, existing.longitude, candidate.latitude, candidate.longitude
             )
             < DUPLICATE_DISTANCE_KM
@@ -395,16 +395,6 @@ def _add_unique(candidates: list[Candidate], candidate: Candidate) -> bool:
     candidates.append(candidate)
 
     return True
-
-
-def _distance_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
-    """Great-circle distance (haversine)."""
-    phi1, phi2 = math.radians(lat1), math.radians(lat2)
-    d_phi = math.radians(lat2 - lat1)
-    d_lambda = math.radians(lon2 - lon1)
-    h = math.sin(d_phi / 2) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(d_lambda / 2) ** 2
-
-    return 6371.0 * 2 * math.asin(math.sqrt(h))
 
 
 def _to_candidate(feature: Any, interests: list[Interest]) -> Candidate | None:

@@ -56,7 +56,36 @@ def test_dev_plan_runs_candidates_and_fake_planner(
     assert (body["provider"], body["model"]) == ("fake", "fake-planner")
     assert [d["day_number"] for d in body["days"]] == [1, 2]
     assert body["days"][0]["target"] == "2-3"
-    assert all(stop["name"] for day in body["days"] for stop in day["stops"])
+    assert body["days"][0]["window"] == "09:00-19:00"
+    timeline = [stop for day in body["days"] for stop in day["timeline"]]
+    assert timeline
+    assert all(stop["name"] and stop["start"] < stop["end"] for stop in timeline)
+
+
+def test_dev_plan_uses_arrival_window(
+    test_settings: Settings, fake_geoapify: FakeGeoapify, geoapify_client: GeoapifyClient
+) -> None:
+    fake_geoapify.handler = places_and_city_handler
+    app = create_app(test_settings.model_copy(update={"ai_provider": "fake"}))
+    app.dependency_overrides[get_geoapify_client] = lambda: geoapify_client
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/dev/plan",
+            json={
+                "city_id": "city-1",
+                "days": 2,
+                "interests": ["history"],
+                "pace": "balanced",
+                "arrival_time": "18:30",
+            },
+        )
+
+    assert response.status_code == 200
+    first = response.json()["days"][0]
+    assert first["window"] == "19:00-19:00"
+    assert first["timeline"] == []
+    assert "after arrival" in first["warnings"][0]
 
 
 def test_dev_plan_invalid_travelers_returns_422(client: TestClient) -> None:

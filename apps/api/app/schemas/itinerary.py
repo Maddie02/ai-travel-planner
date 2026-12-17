@@ -178,7 +178,9 @@ class Visit(ResponseModel):
 class TravelLeg(ResponseModel):
     from_place_id: str
     to_place_id: str
-    mode: Transport
+    mode: Transport = Field(
+        description="How this leg is travelled: the trip's transport, or walking for short hops."
+    )
     source: LegSource
     duration_minutes: int = Field(ge=0, description="Estimate.")
     distance_meters: int = Field(ge=0, description="Estimate.")
