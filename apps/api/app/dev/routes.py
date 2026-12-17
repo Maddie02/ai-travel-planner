@@ -16,8 +16,8 @@ from pydantic import ValidationError
 from app.api.deps import GeoapifyDep, PlannerDep
 from app.schemas.common import Interest, ResponseModel
 from app.schemas.itinerary import Destination, GenerateTripRequest, utc_today
-from app.services.ai.base import PlanSelection
 from app.services.ai.context import FULL_DAY_MINUTES, build_planning_context
+from app.services.ai.validation import ValidatedSelection, select_validated_places
 from app.services.places import Candidate, fetch_candidates, resolve_city
 from app.services.trip_requests import TripRequests
 
@@ -67,8 +67,8 @@ class DevPlanRequest(ResponseModel):
 
 class PlannedStop(ResponseModel):
     ref: str
-    name: str | None  # None = the AI used a ref that is not a candidate.
-    category: str | None
+    name: str
+    category: str
     duration_minutes: int
     reason: str
 
@@ -89,15 +89,15 @@ class DevPlanResponse(ResponseModel):
     requests: TripRequests
     requested_found: list[str]  # "Prado Museum -> Prado Museum", "beach -> Pane e Pomodoro"
     days: list[PlannedDay]
-    unmet_requests: list[str]
-    raw: PlanSelection
+    warnings: list[str]
+    raw: ValidatedSelection
 
 
 @router.post("/plan", response_model=DevPlanResponse)
 async def debug_plan(
     body: DevPlanRequest, geoapify: GeoapifyDep, planner: PlannerDep
 ) -> DevPlanResponse:
-    """Run candidates (#37) + AI selection (#38). The real validation/scheduling comes later."""
+    """Candidates (#37, #61) + validated AI selection (#38, #39). Scheduling comes in #40."""
     start = utc_today() + timedelta(days=30)
 
     try:
@@ -123,44 +123,31 @@ async def debug_plan(
     # Until the day windows exist (#40), every day is a full 09:00-19:00 day.
     day_minutes = [(start + timedelta(days=i), FULL_DAY_MINUTES) for i in range(body.days)]
     context = build_planning_context(request, city, candidates, day_minutes)
-    by_ref = {c.ref: c for c in context.candidates}
     targets = {d.day_number: f"{d.target_min_stops}-{d.target_max_stops}" for d in context.days}
 
     started = time.perf_counter()
-    selection = await planner.select_places(context)
+    selection = await select_validated_places(planner, context)
     seconds = round(time.perf_counter() - started, 1)
 
-    days = []
-
-    for day in selection.days:
-        stops = [
-            PlannedStop(
-                ref=stop.ref,
-                name=by_ref[stop.ref].name if stop.ref in by_ref else None,
-                category=by_ref[stop.ref].category.value if stop.ref in by_ref else None,
-                duration_minutes=stop.duration_minutes,
-                reason=stop.reason,
-            )
-            for stop in day.stops
-        ]
-        lunch = None
-
-        if day.lunch_ref:
-            lunch = (
-                by_ref[day.lunch_ref].name
-                if day.lunch_ref in by_ref
-                else f"UNKNOWN {day.lunch_ref}"
-            )
-
-        days.append(
-            PlannedDay(
-                day_number=day.day_number,
-                theme=day.theme,
-                target=targets.get(day.day_number, "?"),
-                stops=stops,
-                lunch=lunch,
-            )
+    days = [
+        PlannedDay(
+            day_number=day.day_number,
+            theme=day.theme,
+            target=targets.get(day.day_number, "?"),
+            stops=[
+                PlannedStop(
+                    ref=stop.candidate.ref,
+                    name=stop.candidate.name,
+                    category=stop.candidate.category.value,
+                    duration_minutes=stop.duration_minutes,
+                    reason=stop.reason,
+                )
+                for stop in day.stops
+            ],
+            lunch=day.lunch.name if day.lunch else None,
         )
+        for day in selection.days
+    ]
 
     return DevPlanResponse(
         provider=planner.name,
@@ -170,6 +157,6 @@ async def debug_plan(
         requests=requests,
         requested_found=[f"{c.requested_for} -> {c.name}" for c in candidates if c.requested_for],
         days=days,
-        unmet_requests=selection.unmet_requests,
+        warnings=selection.warnings,
         raw=selection,
     )
