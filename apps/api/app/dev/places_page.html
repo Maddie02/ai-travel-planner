@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>Dev: candidates and AI plan</title>
+    <title>Dev: candidates, AI plan and schedule</title>
     <style>
       body { font: 14px system-ui, sans-serif; margin: 2rem; color: #1f2937; }
       h1 { font-size: 1.25rem; margin: 0 0 0.25rem; }
@@ -46,6 +46,10 @@
       <label>Adults <input id="adults" type="number" min="1" max="10" value="2" style="width:50px" /></label>
       <label>Children's ages <input id="kids" type="text" placeholder="e.g. 4, 9" style="width:90px" disabled /></label>
       <label>Budget <select id="budget"><option>budget</option><option selected>mid_range</option><option>premium</option></select></label>
+      <br/><br/>
+      <label>Arrival <input id="arrival" type="time" /></label>
+      <label>Departure <input id="departure" type="time" /></label>
+      <label>Transport <select id="transport"><option selected>walking</option><option>public_transport</option><option>driving</option></select></label>
       <br/><br/>
       <input id="special" type="text" style="width:480px" placeholder="Special requests (optional)" />
       <button id="plan" disabled>Plan with AI</button>
@@ -167,6 +171,9 @@
           interests,
           pace: $("pace").value,
           budget: $("budget").value,
+          transport: $("transport").value,
+          arrival_time: $("arrival").value || null,
+          departure_time: $("departure").value || null,
           special_requests: $("special").value.trim() || null,
           ...travelers(),
         };
@@ -184,7 +191,7 @@
 
 
           $("status").innerHTML = `<p class="summary"><strong>${esc(data.provider)} / ${esc(data.model)}</strong> · AI call ${data.seconds}s · ${data.candidate_count} candidates sent<br/>
-            <span class="muted">AI answer validated (#39); times, order and routes come in later issues</span></p>
+            <span class="muted">AI answer validated (#39), ordered and timed with straight-line estimates (#40); real routes come later</span></p>
             ${data.requests.place_names.length || data.requests.place_types.length
               ? `<p>Requests understood: names [${data.requests.place_names.map(esc).join(", ")}], types [${data.requests.place_types.map(esc).join(", ")}]<br/>
                  Added for them: ${data.requested_found.length ? data.requested_found.map(esc).join("; ") : '<span class="error">nothing found</span>'}</p>`
@@ -192,17 +199,19 @@
             ${data.warnings.length ? `<p class="error">Warnings: ${data.warnings.map(esc).join("; ")}</p>` : ""}`;
 
           $("result").innerHTML = data.days.map((d) => `
-            <h3>Day ${d.day_number}: ${esc(d.theme)} <span class="muted">(target ${esc(d.target)} stops, got ${d.stops.length})</span></h3>
-            <table>
-              <tr><th>Ref</th><th>Place</th><th>Category</th><th>Minutes</th><th>Why</th></tr>
-              ${d.stops.map((s) => `<tr>
+            <h3>Day ${d.day_number}: ${esc(d.theme || "—")} <span class="muted">(window ${esc(d.window)} · target ${esc(d.target)} stops, AI picked ${d.selected} · lunch pick: ${d.lunch ? esc(d.lunch) : "none"})</span></h3>
+            ${d.warnings.length ? `<p class="error">${d.warnings.map(esc).join("<br/>")}</p>` : ""}
+            ${d.timeline.length ? `<table>
+              <tr><th>Time</th><th>Travel before</th><th>Ref</th><th>Place</th><th>Category</th><th>Minutes</th><th>Why</th></tr>
+              ${d.timeline.map((s) => `<tr${s.is_meal_stop ? ' style="background:#fef9c3"' : ""}>
+                <td>${esc(s.start)}–${esc(s.end)}</td>
+                <td>${s.travel_before ? esc(s.travel_before) : '<span class="muted">—</span>'}</td>
                 <td>${esc(s.ref)}</td>
-                <td>${esc(s.name)}</td>
+                <td>${esc(s.name)}${s.is_meal_stop ? " <strong>(lunch)</strong>" : ""}</td>
                 <td>${esc(s.category)}</td>
                 <td>${s.duration_minutes}</td>
                 <td>${esc(s.reason)}</td></tr>`).join("")}
-            </table>
-            <p>Lunch: ${d.lunch ? esc(d.lunch) : '<span class="muted">none</span>'}</p>`).join("") +
+            </table>` : '<p class="muted">No stops.</p>'}`).join("") +
             `<details><summary>Validated selection (JSON)</summary><pre>${esc(JSON.stringify(data.raw, null, 2))}</pre></details>`;
         } catch (e) {
           $("status").innerHTML = `<p class="error">${esc(e.message)}</p>`;
