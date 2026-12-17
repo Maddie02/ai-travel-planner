@@ -23,7 +23,13 @@ from app.services.ai.validation import (
     select_validated_places,
 )
 from app.services.places import Candidate, fetch_candidates, resolve_city
-from app.services.schedule import ScheduledDay, day_windows, lunch_minutes, schedule_trip
+from app.services.schedule import (
+    ScheduledDay,
+    ScheduledLeg,
+    day_windows,
+    lunch_minutes,
+    schedule_trip,
+)
 from app.services.trip_requests import TripRequests
 
 router = APIRouter(prefix="/dev", tags=["dev"], include_in_schema=False)
@@ -80,7 +86,7 @@ class TimelineStop(ResponseModel):
     category: str
     duration_minutes: int
     is_meal_stop: bool
-    travel_before: str | None  # "18 min, 1300 m" (straight-line estimate)
+    travel_before: str | None  # "18 min walking, ~1.3 km" (straight-line estimate)
     reason: str
 
 
@@ -181,9 +187,7 @@ def _planned_day(day: ScheduledDay, target: str, chosen: ValidatedDay | None) ->
                 category=stop.candidate.category.value,
                 duration_minutes=stop.duration_minutes,
                 is_meal_stop=stop.is_meal_stop,
-                travel_before=(
-                    f"{leg.duration_minutes} min, {leg.distance_meters} m" if leg else None
-                ),
+                travel_before=_travel_text(leg) if leg else None,
                 reason=stop.reason,
             )
         )
@@ -198,3 +202,9 @@ def _planned_day(day: ScheduledDay, target: str, chosen: ValidatedDay | None) ->
         timeline=timeline,
         warnings=day.warnings,
     )
+
+
+def _travel_text(leg: ScheduledLeg) -> str:
+    mode = leg.mode.value.replace("_", " ")
+
+    return f"{leg.duration_minutes} min {mode}, ~{leg.distance_meters / 1000:.1f} km"
