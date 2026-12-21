@@ -12,9 +12,11 @@ from app.services.schedule import (
     DayWindow,
     ScheduledLeg,
     day_windows,
+    fit_day,
     lunch_minutes,
     parse_time,
-    retime_day,
+    plan_day,
+    plan_trip,
     schedule_day,
     schedule_trip,
 )
@@ -136,16 +138,16 @@ def test_exactly_one_hour_window_is_allowed() -> None:
 @pytest.mark.parametrize(
     ("km_apart", "transport", "expected"),
     [
-        # 1 km apart -> 1.3 km: walk 18 min; transit 15 + 6 = 21 (walk wins); car 10 + 4 = 14.
-        (1.0, Transport.WALKING, (18, Transport.WALKING)),
-        (1.0, Transport.PUBLIC_TRANSPORT, (18, Transport.WALKING)),
+        # 1 km apart -> 1.3 km: walk 20 min; transit 15 + 6 = 21 (walk wins); car 10 + 4 = 14.
+        (1.0, Transport.WALKING, (20, Transport.WALKING)),
+        (1.0, Transport.PUBLIC_TRANSPORT, (20, Transport.WALKING)),
         (1.0, Transport.DRIVING, (14, Transport.DRIVING)),
-        # 4 km apart -> 5.2 km: walk 70 min; transit 15 + 21 = 36; car 10 + 13 = 23.
-        (4.0, Transport.WALKING, (70, Transport.WALKING)),
+        # 4 km apart -> 5.2 km: walk 78 min; transit 15 + 21 = 36; car 10 + 13 = 23.
+        (4.0, Transport.WALKING, (78, Transport.WALKING)),
         (4.0, Transport.PUBLIC_TRANSPORT, (36, Transport.PUBLIC_TRANSPORT)),
         (4.0, Transport.DRIVING, (23, Transport.DRIVING)),
-        # 0.5 km apart -> 0.65 km: walk 9 min beats car 10 + 2 = 12.
-        (0.5, Transport.DRIVING, (9, Transport.WALKING)),
+        # 0.5 km apart -> 0.65 km: walk 10 min beats car 10 + 2 = 12.
+        (0.5, Transport.DRIVING, (10, Transport.WALKING)),
     ],
 )
 def test_travel_estimate_takes_faster_of_walking_and_chosen_transport(
@@ -173,7 +175,7 @@ def test_legs_on_public_transport_trip_walk_short_hops_and_ride_long_ones() -> N
     day = schedule_day(vday([(a, 60), (near, 60), (far, 60)]), window(), Transport.PUBLIC_TRANSPORT)
 
     assert [(leg.mode, leg.duration_minutes) for leg in day.legs] == [
-        (Transport.WALKING, 18),
+        (Transport.WALKING, 20),
         (Transport.PUBLIC_TRANSPORT, 36),
     ]
     assert times(day.stops) == [
@@ -191,13 +193,13 @@ def test_full_day_assigns_times_on_quarter_hours_with_straight_line_legs() -> No
 
     day = schedule_day(vday([(a, 60), (b, 50)]), window(), Transport.WALKING)
 
-    # 1.3 km walk = 18 min -> next quarter hour; 50 min visit rounds up to 60.
+    # 1.3 km walk = 20 min -> next quarter hour; 50 min visit rounds up to 60.
     assert times(day.stops) == [("a", "09:00", "10:00"), ("b", "10:30", "11:30")]
     assert [s.duration_minutes for s in day.stops] == [60, 60]
     assert len(day.legs) == 1
     assert day.legs[0].source == LegSource.STRAIGHT_LINE
     assert (day.legs[0].from_place_id, day.legs[0].to_place_id) == ("id-a", "id-b")
-    assert day.legs[0].duration_minutes == 18
+    assert day.legs[0].duration_minutes == 20
     assert day.warnings == []
     assert (day.theme, day.date, day.window.start_time) == ("Theme 1", START, "09:00")
 
@@ -367,10 +369,10 @@ def test_schedule_trip_pairs_windows_with_days_and_fills_missing_days() -> None:
     assert times(days[1].stops) == [("a", "09:00", "10:00")]
 
 
-# --- Re-timing from real legs -------------------------------------------------------
+# --- Plan, then fit with given legs ---------------------------------------------------
 
 
-def routed(minutes: int) -> ScheduledLeg:
+def routed(minutes: int, geometry: bool = True) -> ScheduledLeg:
     return ScheduledLeg(
         from_place_id="x",
         to_place_id="y",
@@ -378,39 +380,95 @@ def routed(minutes: int) -> ScheduledLeg:
         duration_minutes=minutes,
         distance_meters=minutes * 75,
         source=LegSource.ROUTING,
+        geometry=[(LON, LAT), (LON, LAT + 0.001)] if geometry else None,
     )
 
 
-def test_retime_uses_real_leg_durations_and_keeps_order_and_lunch() -> None:
+def test_plan_keeps_every_stop_untimed_with_estimated_legs() -> None:
+    stops = [(place(r), 180) for r in "abcd"]  # Far more than fits into one day.
+
+    plan = plan_day(vday(stops, lunch=place("l", food=True)), window(), Transport.WALKING)
+
+    assert [s.candidate.ref for s in plan.stops] == ["a", "l", "b", "c", "d"]
+    assert all(s.start == s.end == 0 for s in plan.stops)
+    assert len(plan.legs) == 4
+    assert all(leg.source == LegSource.STRAIGHT_LINE for leg in plan.legs)
+    assert plan.warnings == []
+
+
+def test_plan_for_too_short_window_is_empty_with_warning() -> None:
+    (short,) = day_windows(START, START, arrival_time="18:30")
+
+    plan = plan_day(vday([(place("a"), 60)]), short, Transport.WALKING)
+
+    assert (plan.stops, plan.legs, plan.warnings) == ([], [], [short.warning])
+
+
+def test_fit_uses_given_legs_and_keeps_order_and_lunch() -> None:
     stops = [(place("a"), 120), (place("b"), 60), (place("c"), 60)]
-    day = schedule_day(vday(stops, lunch=place("l", food=True)), window(), Transport.WALKING)
+    plan = plan_day(vday(stops, lunch=place("l", food=True)), window(), Transport.WALKING)
 
-    retimed = retime_day(day, [routed(10), routed(20), routed(5)])
+    day = fit_day(plan, [routed(10), routed(20), routed(5)])
 
-    assert times(retimed.stops) == [
+    assert times(day.stops) == [
         ("a", "09:00", "11:00"),
         ("b", "11:15", "12:15"),
         ("l", "12:45", "14:15"),
         ("c", "14:30", "15:30"),
     ]
-    assert [leg.source for leg in retimed.legs] == [LegSource.ROUTING] * 3
-    assert retimed.warnings == []
+    assert [leg.source for leg in day.legs] == [LegSource.ROUTING] * 3
+    assert day.warnings == []
 
 
-def test_retime_drops_trailing_stops_that_now_overrun() -> None:
+def test_fit_with_faster_real_legs_keeps_stops_estimates_would_drop() -> None:
+    # Estimated walk 6 km x 1.3 at 4 km/h ~ 2 h; the real (e.g. transit) leg takes 25 min.
+    stops = [(place("a"), 120), (place("far", km_north=6.0), 120)]
+    plan = plan_day(vday(stops), window("09:00", "14:00"), Transport.WALKING)
+
+    estimated = fit_day(plan)
+    real = fit_day(plan, [routed(25)])
+
+    assert [s.candidate.ref for s in estimated.stops] == ["a"]
+    assert times(real.stops) == [("a", "09:00", "11:00"), ("far", "11:30", "13:30")]
+    assert real.warnings == []
+
+
+def test_fit_drops_trailing_stops_that_overrun_with_real_legs() -> None:
     stops = [(place("a"), 120), (place("b"), 120)]
-    day = schedule_day(vday(stops), window("09:00", "13:00"), Transport.WALKING)
-    assert len(day.stops) == 2
+    plan = plan_day(vday(stops), window("09:00", "13:00"), Transport.WALKING)
+    assert len(fit_day(plan).stops) == 2
 
-    retimed = retime_day(day, [routed(25)])
+    day = fit_day(plan, [routed(25)], warnings=["Routing note."])
 
-    assert times(retimed.stops) == [("a", "09:00", "11:00")]
-    assert retimed.legs == []
-    assert retimed.warnings == ["Day 1: not enough time for Place b; left out of the plan."]
+    assert times(day.stops) == [("a", "09:00", "11:00")]
+    assert day.legs == []
+    assert day.warnings == [
+        "Routing note.",
+        "Day 1: not enough time for Place b; left out of the plan.",
+    ]
 
 
-def test_retime_requires_one_leg_per_gap() -> None:
-    day = schedule_day(vday([(place("a"), 60), (place("b"), 60)]), window(), Transport.WALKING)
+def test_fit_requires_one_leg_per_gap() -> None:
+    plan = plan_day(vday([(place("a"), 60), (place("b"), 60)]), window(), Transport.WALKING)
 
     with pytest.raises(ValueError, match="one leg"):
-        retime_day(day, [])
+        fit_day(plan, [])
+
+
+def test_route_lines_only_when_every_leg_was_routed() -> None:
+    plan = plan_day(vday([(place("a"), 60), (place("b"), 60)]), window(), Transport.WALKING)
+
+    assert fit_day(plan).route_lines is None  # Estimated legs have no geometry.
+    assert fit_day(plan, [routed(10, geometry=False)]).route_lines is None
+    assert fit_day(plan, [routed(10)]).route_lines == [[(LON, LAT), (LON, LAT + 0.001)]]
+
+
+def test_plan_trip_matches_schedule_trip_without_routing() -> None:
+    windows = day_windows(START, START + timedelta(days=1))
+    selection = ValidatedSelection(
+        days=[vday([(place("a"), 60), (place("b", 1.0), 60)], number=1)], warnings=[]
+    )
+
+    plans = plan_trip(selection, windows, Transport.WALKING)
+
+    assert [fit_day(p) for p in plans] == schedule_trip(selection, windows, Transport.WALKING)

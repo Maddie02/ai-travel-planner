@@ -14,7 +14,7 @@ from fastapi.responses import HTMLResponse
 from pydantic import ValidationError
 
 from app.api.deps import GeoapifyDep, PlannerDep
-from app.schemas.common import Interest, ResponseModel
+from app.schemas.common import Interest, LegSource, ResponseModel
 from app.schemas.itinerary import Destination, GenerateTripRequest, utc_today
 from app.services.ai.context import build_planning_context
 from app.services.ai.validation import (
@@ -23,12 +23,13 @@ from app.services.ai.validation import (
     select_validated_places,
 )
 from app.services.places import Candidate, fetch_candidates, resolve_city
+from app.services.routing import route_trip
 from app.services.schedule import (
     ScheduledDay,
     ScheduledLeg,
     day_windows,
     lunch_minutes,
-    schedule_trip,
+    plan_trip,
 )
 from app.services.trip_requests import TripRequests
 
@@ -86,7 +87,7 @@ class TimelineStop(ResponseModel):
     category: str
     duration_minutes: int
     is_meal_stop: bool
-    travel_before: str | None  # "18 min walking, ~1.3 km" (straight-line estimate)
+    travel_before: str | None  # "18 min walking, ~1.3 km (route)"
     reason: str
 
 
@@ -98,6 +99,7 @@ class PlannedDay(ResponseModel):
     selected: int  # Main stops the AI picked (before scheduling).
     lunch: str | None
     timeline: list[TimelineStop]
+    routed: bool  # True if every leg came from Geoapify Routing (route line available).
     warnings: list[str]
 
 
@@ -105,6 +107,7 @@ class DevPlanResponse(ResponseModel):
     provider: str
     model: str
     seconds: float
+    routing_seconds: float
     candidate_count: int
     requests: TripRequests
     requested_found: list[str]  # "Prado Museum -> Prado Museum", "beach -> Pane e Pomodoro"
@@ -117,7 +120,9 @@ class DevPlanResponse(ResponseModel):
 async def debug_plan(
     body: DevPlanRequest, geoapify: GeoapifyDep, planner: PlannerDep
 ) -> DevPlanResponse:
-    """Candidates (#37, #61) + validated AI selection (#38, #39) + day schedule (#40)."""
+    """Candidates (#37, #61) + validated AI selection (#38, #39) + schedule (#40) + routing
+    (#41).
+    """
     start = utc_today() + timedelta(days=30)
 
     try:
@@ -151,9 +156,12 @@ async def debug_plan(
     selection = await select_validated_places(planner, context)
     seconds = round(time.perf_counter() - started, 1)
 
-    scheduled = schedule_trip(
+    plans = plan_trip(
         selection, windows, request.transport, lunch_minutes(request.pace, request.budget)
     )
+    started = time.perf_counter()
+    scheduled = await route_trip(geoapify, plans, request.transport)
+    routing_seconds = round(time.perf_counter() - started, 1)
     selected = {day.day_number: day for day in selection.days}
     days = [
         _planned_day(day, targets.get(day.day_number, "?"), selected.get(day.day_number))
@@ -164,6 +172,7 @@ async def debug_plan(
         provider=planner.name,
         model=planner.model,
         seconds=seconds,
+        routing_seconds=routing_seconds,
         candidate_count=len(candidates),
         requests=requests,
         requested_found=[f"{c.requested_for} -> {c.name}" for c in candidates if c.requested_for],
@@ -200,6 +209,7 @@ def _planned_day(day: ScheduledDay, target: str, chosen: ValidatedDay | None) ->
         selected=len(chosen.stops) if chosen else 0,
         lunch=chosen.lunch.name if chosen and chosen.lunch else None,
         timeline=timeline,
+        routed=day.route_lines is not None,
         warnings=day.warnings,
     )
 
@@ -207,4 +217,6 @@ def _planned_day(day: ScheduledDay, target: str, chosen: ValidatedDay | None) ->
 def _travel_text(leg: ScheduledLeg) -> str:
     mode = leg.mode.value.replace("_", " ")
 
-    return f"{leg.duration_minutes} min {mode}, ~{leg.distance_meters / 1000:.1f} km"
+    source = "route" if leg.source == LegSource.ROUTING else "estimate"
+
+    return f"{leg.duration_minutes} min {mode}, ~{leg.distance_meters / 1000:.1f} km ({source})"

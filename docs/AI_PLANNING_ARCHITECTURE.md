@@ -79,8 +79,8 @@ class AIPlannerProvider(ABC):
    - Missing days become empty days (warning only if the day had a stop target); extra or duplicate days are ignored.
    - `unmet_requests` (max 5) and requested places the LLM did not use become warnings.
    - If **no** valid stop remains in the whole trip, or the answer is unreadable, the LLM is asked **once** more; a second failure → `502 llm_invalid_output`. Busy, timeout, and key errors are not retried.
-7. **Schedule each day** (see below).
-8. **Route each day**: one Geoapify Routing call per day with the ordered stops as waypoints → per-leg duration/distance + geometry.
+7. **Plan each day** (order, lunch; see Scheduling below).
+8. **Route each day** (all planned stops; usually one Geoapify Routing call per day) → per-leg duration/distance + geometry, then **fit** the day into its window with the real times.
 9. **Assemble the response** with provider IDs, coordinates, times, warnings.
 
 ### Interest → Geoapify category mapping (initial)
@@ -103,21 +103,28 @@ Per day, with the LLM-selected stops:
 1. **Start point:** the LLM's first stop for the day. (There is no hotel input in the MVP.)
 2. **Order:** nearest neighbor from the start point using straight-line distance (haversine). This removes most zig-zagging; it is not globally optimal and does not need to be.
 3. **Lunch (optional):** if the LLM returned a `lunch_ref` and the day's window covers 12:00–14:00, insert it after the first stop that ends at or after 12:00 (if that is still before 14:00). Otherwise drop the lunch stop silently. Lunch takes 90 minutes (120 for a `relaxed` pace or `premium` budget) and does not count toward pace targets. Once inserted, lunch is kept; main stops after it are dropped first if the day overruns.
-4. **Times:** start at `window_start`; for each stop add the travel estimate and the visit duration. All times use 15-minute slots: window starts round up, window ends round down, visit durations round up, and each stop starts at the next slot after arriving (so travel gets a little slack).
-5. **Fit the window:** if a stop would end after `window_end`, drop it and all following stops, with a warning naming them. Never output an impossible timeline.
-6. **Route:** call Geoapify Routing once with the final ordered stops and recompute times from the real leg durations. If the day now overruns `window_end`, drop trailing stops (and their legs) with a warning.
+4. **Route:** route **all** the day's stops (before any trimming) with Geoapify Routing; see *Routing* below. If routing is unavailable, use the straight-line estimates.
+5. **Times:** start at `window_start`; for each stop add the leg's travel time and the visit duration. All times use 15-minute slots: window starts round up, window ends round down, visit durations round up, and each stop starts at the next slot after arriving (so travel gets a little slack; no extra waiting or parking time is added to routed legs).
+6. **Fit the window:** if a stop would end after `window_end`, drop it and all following stops, with a warning naming them. Never output an impossible timeline. Fitting happens once, with real travel times when available, so no stop is dropped because of a rough estimate.
 
-**Travel estimates for ordering and fallback** (straight-line distance × 1.3 detour factor):
+**Travel estimates for ordering, lunch placement, and fallback** (straight-line distance × 1.3 detour factor):
 
 | Transport | Geoapify routing mode | Fallback speed | Fixed overhead per leg |
 | --- | --- | --- | --- |
-| `walking` | `walk` | 4.5 km/h | — |
+| `walking` | `walk` | 4.0 km/h | — |
 | `public_transport` | `approximated_transit` (based on OSM transit data, not live timetables) | 15 km/h | 15 min (walk to the stop, wait, walk from the stop) |
 | `driving` | `drive` | 25 km/h | 10 min (parking, walk to the entrance) |
 
-Each leg uses whichever is faster: walking, or the chosen transport including its overhead. Short hops are therefore walked even on public transport (up to ~1.6 km) or driving (up to ~0.9 km) trips, and the leg's `mode` is `walking`. Routing (step 6) should request a walking route for those legs.
+Each leg uses whichever is faster: walking, or the chosen transport including its overhead. Short hops are therefore walked even on public transport (up to ~1.4 km) or driving (up to ~0.8 km) trips, and the leg's `mode` is `walking`.
 
-If a routing call fails or returns no route, keep the stops, use the fallback estimate for the legs (`source: "straight_line"`), set `route_geometry` to `null`, and add a warning. Never label any travel time as live or timetable-based.
+*Calibration:* compared with Geoapify Routing on 38 legs (0.3–3.6 km) between real attractions in Madrid, Paris, Barcelona, and Rome, the median walking route was 1.32× the straight line and Geoapify's median walking speed 3.9 km/h. Transit and driving estimates are deliberately a little pessimistic (they include waiting/parking, which routing does not).
+
+**Routing** (Geoapify Routing API, never the Route Matrix API):
+
+- One `GET /v1/routing` per day with the ordered stops as waypoints (`format=geojson`, `details=instruction_details`); days are routed in parallel. Days with fewer than two stops make no call. Cost: 1 credit per leg.
+- `walking` → `walk`. `public_transport` → `approximated_transit` for the whole day; Geoapify walks short hops itself, so a leg is `public_transport` only if it contains a transit step, otherwise `walking`. `driving` → `drive`, except legs the estimate marks as walked → `walk`; consecutive legs with the same mode share one call.
+- Each routed leg has `source: "routing"`, minutes rounded up, and its line in `route_geometry` (one line per kept leg).
+- If any call for a day fails (timeout, quota, HTTP 400 "No path could be found", malformed response), keep the stops, use the straight-line legs (`source: "straight_line"`), set `route_geometry` to `null`, and add a day warning. Routing never makes the request fail. Never label any travel time as live or timetable-based.
 
 **Opening hours** are **not** enforced by the scheduler in the MVP. The raw provider value (OpenStreetMap format) is passed through as unverified text, or `null` when missing.
 

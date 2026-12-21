@@ -16,12 +16,16 @@ from app.schemas.common import Transport
 
 EARTH_RADIUS_KM = 6371.0  # Mean Earth radius.
 
+# Calibrated against Geoapify Routing (Madrid, Paris, Barcelona, Rome; 38 legs of
+# 0.3-3.6 km between real attractions): median walking route / straight line = 1.32,
+# median Geoapify walking speed = 3.9 km/h. See docs/AI_PLANNING_ARCHITECTURE.md.
+
 # Real streets are never a straight line; inflate straight-line distances by 30%.
 DETOUR_FACTOR = 1.3
 
 # Average moving speed per transport mode, in km/h (city traffic, stops included).
 SPEED_KMH: dict[Transport, float] = {
-    Transport.WALKING: 4.5,
+    Transport.WALKING: 4.0,  # Relaxed sightseeing pace.
     Transport.PUBLIC_TRANSPORT: 15.0,
     Transport.DRIVING: 25.0,
 }
@@ -76,11 +80,11 @@ def estimate_travel(
     Distance: straight line x `DETOUR_FACTOR` (1.3).
 
     Time: whichever is faster, like a real traveler would choose:
-    - walking: distance at 4.5 km/h;
+    - walking: distance at 4.0 km/h;
     - the chosen transport: `OVERHEAD_MINUTES` + distance at its `SPEED_KMH`.
 
-    So with public transport, short hops (up to ~1.6 km estimated distance) are walked,
-    because walking to a stop and waiting would take longer; with driving, below ~0.9 km.
+    So with public transport, short hops (up to ~1.4 km estimated distance) are walked,
+    because walking to a stop and waiting would take longer; with driving, below ~0.8 km.
     Ties go to walking. Minutes are rounded up so travel is never underestimated.
 
     Args:
@@ -94,9 +98,9 @@ def estimate_travel(
 
     Example:
         Places 1 km apart (1.3 km after the detour factor):
-        - walking: 17.3 min -> `(18, 1300, walking)`;
-        - public transport: walk 18 vs 15 + 6 = 21 -> `(18, 1300, walking)`;
-        - driving: walk 18 vs 10 + 4 = 14 -> `(14, 1300, driving)`.
+        - walking: 19.5 min -> `(20, 1300, walking)`;
+        - public transport: walk 20 vs 15 + 6 = 21 -> `(20, 1300, walking)`;
+        - driving: walk 20 vs 10 + 4 = 14 -> `(14, 1300, driving)`.
     """
     km = haversine_km(lat1, lon1, lat2, lon2) * DETOUR_FACTOR
     meters = round(km * 1000)

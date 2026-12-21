@@ -190,8 +190,8 @@
           }
 
 
-          $("status").innerHTML = `<p class="summary"><strong>${esc(data.provider)} / ${esc(data.model)}</strong> · AI call ${data.seconds}s · ${data.candidate_count} candidates sent<br/>
-            <span class="muted">AI answer validated (#39), ordered and timed with straight-line estimates (#40); real routes come later</span></p>
+          $("status").innerHTML = `<p class="summary"><strong>${esc(data.provider)} / ${esc(data.model)}</strong> · AI call ${data.seconds}s · routing ${data.routing_seconds}s · ${data.candidate_count} candidates sent<br/>
+            <span class="muted">AI answer validated (#39), ordered (#40), routed with Geoapify and fitted to the window (#41)</span></p>
             ${data.requests.place_names.length || data.requests.place_types.length
               ? `<p>Requests understood: names [${data.requests.place_names.map(esc).join(", ")}], types [${data.requests.place_types.map(esc).join(", ")}]<br/>
                  Added for them: ${data.requested_found.length ? data.requested_found.map(esc).join("; ") : '<span class="error">nothing found</span>'}</p>`
@@ -199,7 +199,7 @@
             ${data.warnings.length ? `<p class="error">Warnings: ${data.warnings.map(esc).join("; ")}</p>` : ""}`;
 
           $("result").innerHTML = data.days.map((d) => `
-            <h3>Day ${d.day_number}: ${esc(d.theme || "—")} <span class="muted">(window ${esc(d.window)} · target ${esc(d.target)} stops, AI picked ${d.selected} · lunch pick: ${d.lunch ? esc(d.lunch) : "none"})</span></h3>
+            <h3>Day ${d.day_number}: ${esc(d.theme || "—")} <span class="muted">(window ${esc(d.window)} · target ${esc(d.target)} stops, AI picked ${d.selected} · lunch pick: ${d.lunch ? esc(d.lunch) : "none"} · ${d.routed ? "routed" : "no route line"})</span></h3>
             ${d.warnings.length ? `<p class="error">${d.warnings.map(esc).join("<br/>")}</p>` : ""}
             ${d.timeline.length ? `<table>
               <tr><th>Time</th><th>Travel before</th><th>Ref</th><th>Place</th><th>Category</th><th>Minutes</th><th>Why</th></tr>
