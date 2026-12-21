@@ -7,11 +7,17 @@ from app.main import create_app
 from app.services.geoapify import GeoapifyClient
 from tests.conftest import FakeGeoapify
 from tests.test_places import city_details, place
+from tests.test_routing import routing_body
 
 
 def places_and_city_handler(request: httpx.Request) -> httpx.Response:
     if request.url.path == "/v2/place-details":
         return httpx.Response(200, json=city_details())
+
+    if request.url.path == "/v1/routing":
+        legs = len(request.url.params["waypoints"].split("|")) - 1
+
+        return httpx.Response(200, json=routing_body([(500, 600)] * legs))
 
     features = [
         place(f"{request.url.params['categories']}-{i}", ["tourism.sights"]) for i in range(4)
@@ -60,6 +66,10 @@ def test_dev_plan_runs_candidates_and_fake_planner(
     timeline = [stop for day in body["days"] for stop in day["timeline"]]
     assert timeline
     assert all(stop["name"] and stop["start"] < stop["end"] for stop in timeline)
+    legs = [stop["travel_before"] for stop in timeline if stop["travel_before"]]
+    assert legs
+    assert all("(route)" in leg for leg in legs)
+    assert all(day["routed"] for day in body["days"] if len(day["timeline"]) > 1)
 
 
 def test_dev_plan_uses_arrival_window(
