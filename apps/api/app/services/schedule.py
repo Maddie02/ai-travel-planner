@@ -3,15 +3,18 @@
 Turns the validated LLM selection (#39) into a realistic timeline per day. Pure functions:
 no network access, no randomness, so every rule is unit-testable.
 
-Pipeline (see `schedule_trip`):
+Pipeline:
 
 1. `day_windows`: when each day's sightseeing may start and must end.
-2. `schedule_day`, per day:
+2. `plan_day` / `plan_trip`, per day (no times yet):
    a. order the stops by nearest neighbor, starting at the LLM's first stop;
    b. insert the optional lunch after the first stop that ends around noon;
-   c. assign start/end times using straight-line travel estimates (`geo.py`);
-   d. drop stops that would end after the window, with a warning naming them.
-3. `retime_day`: later (#41), recompute the same timeline from real routing legs.
+   c. estimate each leg from straight-line distance (`geo.py`).
+3. Routing (`routing.py`, #41) replaces the estimated legs with real ones when it can.
+4. `fit_day`: assign start/end times from the legs and drop stops that would end after the
+   window, with a warning naming them.
+
+`schedule_day` / `schedule_trip` run 2 + 4 with estimates only (no routing).
 
 Conventions:
 - Times are plain `int` minutes since local midnight (e.g. 570 = 09:30). They are only
@@ -241,6 +244,24 @@ class ScheduledLeg(BaseModel):
     duration_minutes: int  # Exact estimate, not rounded to a slot.
     distance_meters: int
     source: LegSource
+    # Route line as [longitude, latitude] points; only for routed legs.
+    geometry: list[tuple[float, float]] | None = None
+
+
+class DayPlan(BaseModel):
+    """One day's stops in visiting order (lunch included), before times are assigned.
+
+    `legs` are straight-line estimates; routing (#41) may replace them before `fit_day`.
+    Stops are not trimmed yet, so routing sees every place the LLM picked.
+    """
+
+    day_number: int
+    date: date
+    theme: str  # LLM day title; "" if the LLM returned nothing for this day.
+    window: DayWindow
+    stops: list[ScheduledStop]  # In visiting order; `start`/`end` not set yet.
+    legs: list[ScheduledLeg]  # Always len(stops) - 1, in order.
+    warnings: list[str]  # E.g. the too-short window warning.
 
 
 class ScheduledDay(BaseModel):
@@ -252,7 +273,17 @@ class ScheduledDay(BaseModel):
     window: DayWindow
     stops: list[ScheduledStop]  # In visiting order, with times.
     legs: list[ScheduledLeg]  # Always len(stops) - 1, in order.
-    warnings: list[str]  # Too-short window, dropped stops, ...
+    warnings: list[str]  # Too-short window, dropped stops, routing fallback, ...
+
+    @property
+    def route_lines(self) -> list[list[tuple[float, float]]] | None:
+        """One line per leg for the response `route_geometry`; None unless every leg was
+        routed (no route is drawn from estimates).
+        """
+        if not self.legs or any(leg.geometry is None for leg in self.legs):
+            return None
+
+        return [leg.geometry for leg in self.legs if leg.geometry is not None]
 
 
 def lunch_minutes(pace: Pace, budget: Budget) -> int:
@@ -267,13 +298,13 @@ def lunch_minutes(pace: Pace, budget: Budget) -> int:
     return LUNCH_MINUTES
 
 
-def schedule_trip(
+def plan_trip(
     selection: ValidatedSelection,
     windows: list[DayWindow],
     transport: Transport,
     lunch_duration: int = LUNCH_MINUTES,
-) -> list[ScheduledDay]:
-    """Schedule every day of the trip.
+) -> list[DayPlan]:
+    """Plan every day of the trip (order, lunch, estimated legs; no times yet).
 
     Days are matched by `day_number`. A window without a matching LLM day (the LLM skipped
     it) is still returned, as an empty day, so the response always has one entry per day.
@@ -285,43 +316,41 @@ def schedule_trip(
         lunch_duration: Minutes for lunch, usually `lunch_minutes(pace, budget)`.
 
     Returns:
-        One `ScheduledDay` per window, in order.
+        One `DayPlan` per window, in order.
     """
     by_number = {day.day_number: day for day in selection.days}
-    days: list[ScheduledDay] = []
+    plans: list[DayPlan] = []
 
     for window in windows:
         day = by_number.get(window.day_number) or ValidatedDay(
             day_number=window.day_number, theme="", stops=[], lunch=None
         )
-        days.append(schedule_day(day, window, transport, lunch_duration))
+        plans.append(plan_day(day, window, transport, lunch_duration))
 
-    return days
+    return plans
 
 
-def schedule_day(
+def plan_day(
     day: ValidatedDay,
     window: DayWindow,
     transport: Transport,
     lunch_duration: int = LUNCH_MINUTES,
-) -> ScheduledDay:
-    """Turn one day's selected places into a timeline that fits its window.
+) -> DayPlan:
+    """Order one day's selected places, add lunch, and estimate the legs between them.
 
     Steps:
-    1. Too-short window: return no stops, with the window's warning.
+    1. Too-short window: no stops, with the window's warning.
     2. Round each visit duration up to a slot, then order the stops by nearest neighbor
        starting at the LLM's first stop.
-    3. Insert lunch (if the LLM chose one) after the first stop ending in 12:00-14:00.
+    3. Insert lunch (if the LLM chose one) after the first stop ending in 12:00-14:00
+       (decided with estimated travel times).
     4. Estimate each leg from straight-line distance (`geo.estimate_travel`); short hops
        are walked even on public transport or driving trips.
-    5. Assign times from `window.start`; drop the first stop that would end after
-       `window.end` and every stop after it, with a warning naming them.
 
-    The result never contains a visit outside the window, and `legs` always has
-    `len(stops) - 1` items.
+    Nothing is dropped here: trimming to the window happens in `fit_day`.
     """
     if window.warning:
-        return _day(day.day_number, day.theme, window, [], [], [window.warning])
+        return _plan(day, window, [], [], [window.warning])
 
     stops = _nearest_neighbor(
         [
@@ -339,34 +368,68 @@ def schedule_day(
         stops = _with_lunch(stops, day.lunch, window, transport, lunch_duration)
 
     legs = [_estimated_leg(a, b, transport) for a, b in zip(stops, stops[1:], strict=False)]
-    timed, kept_legs, warnings = _fit(day.day_number, stops, legs, window)
 
-    return _day(day.day_number, day.theme, window, timed, kept_legs, warnings)
+    return _plan(day, window, stops, legs, [])
 
 
-def retime_day(day: ScheduledDay, legs: list[ScheduledLeg]) -> ScheduledDay:
-    """Recompute a scheduled day's times from real travel legs (used by routing, #41).
+def fit_day(
+    plan: DayPlan, legs: list[ScheduledLeg] | None = None, warnings: list[str] | None = None
+) -> ScheduledDay:
+    """Assign times to a planned day and trim it to its window.
 
-    The order and the lunch position stay as they are; only times change. If the real
-    travel times make the day overrun its window, trailing stops are dropped with a
-    warning, exactly like in `schedule_day`. Existing day warnings are kept.
+    The first stop starts at `window.start`; each next stop at the next 15-minute slot
+    after the previous end + travel. The first stop that would end after `window.end` is
+    dropped together with every stop after it, with a warning naming them.
+
+    The result never contains a visit outside the window, and `legs` always has
+    `len(stops) - 1` items.
 
     Args:
-        day: A day returned by `schedule_day`.
-        legs: One leg per pair of consecutive stops, in order (e.g. from Geoapify Routing).
+        plan: Output of `plan_day`.
+        legs: Legs to time with, e.g. real routing legs (#41). Defaults to the plan's
+            straight-line estimates.
+        warnings: Extra day warnings to include (e.g. "routing unavailable").
 
     Raises:
         ValueError: If the number of legs does not match the stops (a programming error,
             not a user-facing one).
     """
-    if len(legs) != max(len(day.stops) - 1, 0):
+    legs = plan.legs if legs is None else legs
+
+    if len(legs) != max(len(plan.stops) - 1, 0):
         raise ValueError("Expected one leg between each pair of consecutive stops.")
 
-    timed, kept_legs, warnings = _fit(day.day_number, day.stops, legs, day.window)
+    timed, kept_legs, fit_warnings = _fit(plan.day_number, plan.stops, legs, plan.window)
 
-    return day.model_copy(
-        update={"stops": timed, "legs": kept_legs, "warnings": [*day.warnings, *warnings]}
+    return ScheduledDay(
+        day_number=plan.day_number,
+        date=plan.date,
+        theme=plan.theme,
+        window=plan.window,
+        stops=timed,
+        legs=kept_legs,
+        warnings=[*plan.warnings, *(warnings or []), *fit_warnings],
     )
+
+
+def schedule_trip(
+    selection: ValidatedSelection,
+    windows: list[DayWindow],
+    transport: Transport,
+    lunch_duration: int = LUNCH_MINUTES,
+) -> list[ScheduledDay]:
+    """Schedule every day with straight-line estimates only (no routing)."""
+    return [fit_day(plan) for plan in plan_trip(selection, windows, transport, lunch_duration)]
+
+
+def schedule_day(
+    day: ValidatedDay,
+    window: DayWindow,
+    transport: Transport,
+    lunch_duration: int = LUNCH_MINUTES,
+) -> ScheduledDay:
+    """Plan and fit one day with straight-line estimates only (no routing)."""
+    return fit_day(plan_day(day, window, transport, lunch_duration))
 
 
 def _nearest_neighbor(stops: list[ScheduledStop]) -> list[ScheduledStop]:
@@ -451,7 +514,7 @@ def _fit(
     in a sensible order). Because lunch is placed around noon, main stops in the afternoon
     are dropped before it; lunch only goes if it cannot fit itself.
 
-    Shared by `schedule_day` (estimated legs) and `retime_day` (real legs).
+    Used by `fit_day`, with estimated or real (routed) legs.
 
     Returns:
         `(timed_stops, kept_legs, warnings)`: the stops that fit, with times; the legs
@@ -504,19 +567,18 @@ def _estimated_leg(a: ScheduledStop, b: ScheduledStop, transport: Transport) -> 
     )
 
 
-def _day(
-    number: int,
-    theme: str,
+def _plan(
+    day: ValidatedDay,
     window: DayWindow,
     stops: list[ScheduledStop],
     legs: list[ScheduledLeg],
     warnings: list[str],
-) -> ScheduledDay:
-    """Build a `ScheduledDay`; the date always comes from the window."""
-    return ScheduledDay(
-        day_number=number,
+) -> DayPlan:
+    """Build a `DayPlan`; the date always comes from the window."""
+    return DayPlan(
+        day_number=day.day_number,
         date=window.date,
-        theme=theme,
+        theme=day.theme,
         window=window,
         stops=stops,
         legs=legs,
