@@ -203,11 +203,11 @@
             ${d.warnings.length ? `<p class="error">${d.warnings.map(esc).join("<br/>")}</p>` : ""}
             ${d.timeline.length ? `<table>
               <tr><th>Time</th><th>Travel before</th><th>Ref</th><th>Place</th><th>Category</th><th>Minutes</th><th>Why</th></tr>
-              ${d.timeline.map((s) => `<tr${s.is_meal_stop ? ' style="background:#fef9c3"' : ""}>
+              ${d.timeline.map((s) => `<tr${s.meal ? ' style="background:#fef9c3"' : ""}>
                 <td>${esc(s.start)}–${esc(s.end)}</td>
                 <td>${s.travel_before ? esc(s.travel_before) : '<span class="muted">—</span>'}</td>
                 <td>${esc(s.ref)}</td>
-                <td>${esc(s.name)}${s.is_meal_stop ? " <strong>(lunch)</strong>" : ""}</td>
+                <td>${esc(s.name)}${s.meal ? ` <strong>(${esc(s.meal)})</strong>` : ""}</td>
                 <td>${esc(s.category)}</td>
                 <td>${s.duration_minutes}</td>
                 <td>${esc(s.reason)}</td></tr>`).join("")}
