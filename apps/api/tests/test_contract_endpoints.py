@@ -1,14 +1,15 @@
 from fastapi.testclient import TestClient
 
 from app.schemas.examples import GENERATE_RESPONSE_EXAMPLE
+from app.schemas.itinerary import GenerateTripResponse
 from tests.test_itinerary_request import days_from_now, valid_request
 
 
-def test_generate_returns_contract_example(client: TestClient) -> None:
-    response = client.post("/api/itineraries/generate", json=valid_request())
+def test_contract_example_is_a_valid_response() -> None:
+    # The real endpoint is tested end to end in test_generate.py.
+    response = GenerateTripResponse.model_validate(GENERATE_RESPONSE_EXAMPLE)
 
-    assert response.status_code == 200
-    assert response.json() == GENERATE_RESPONSE_EXAMPLE
+    assert response.model_dump(mode="json") == GENERATE_RESPONSE_EXAMPLE
 
 
 def test_generate_invalid_input_returns_field_level_422(client: TestClient) -> None:

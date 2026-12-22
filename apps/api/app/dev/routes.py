@@ -86,7 +86,7 @@ class TimelineStop(ResponseModel):
     name: str
     category: str
     duration_minutes: int
-    is_meal_stop: bool
+    meal: str | None
     travel_before: str | None  # "18 min walking, ~1.3 km (route)"
     reason: str
 
@@ -195,7 +195,7 @@ def _planned_day(day: ScheduledDay, target: str, chosen: ValidatedDay | None) ->
                 name=stop.candidate.name,
                 category=stop.candidate.category.value,
                 duration_minutes=stop.duration_minutes,
-                is_meal_stop=stop.is_meal_stop,
+                meal=stop.meal,
                 travel_before=_travel_text(leg) if leg else None,
                 reason=stop.reason,
             )
