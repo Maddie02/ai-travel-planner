@@ -18,6 +18,7 @@ from app.schemas.common import (
     LegSource,
     LocalTime,
     Longitude,
+    MealType,
     Pace,
     ResponseModel,
     Transport,
@@ -161,7 +162,9 @@ class Visit(ResponseModel):
     place_id: str = Field(description="Geoapify place_id. Always a real candidate place.")
     name: str
     category: Category
-    is_meal_stop: bool = Field(description="True for the optional lunch stop.")
+    meal: MealType | None = Field(
+        description="Set for a meal stop (the optional lunch); null for sightseeing stops."
+    )
     latitude: Latitude
     longitude: Longitude
     address: str | None

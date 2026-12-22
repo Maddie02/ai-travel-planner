@@ -2,7 +2,7 @@ from datetime import date, timedelta
 
 import pytest
 
-from app.schemas.common import Budget, Category, LegSource, Pace, Transport
+from app.schemas.common import Budget, Category, LegSource, MealType, Pace, Transport
 from app.services.ai.base import PlanCandidate
 from app.services.ai.validation import ValidatedDay, ValidatedSelection, ValidatedStop
 from app.services.geo import estimate_travel, haversine_km
@@ -269,7 +269,7 @@ def test_lunch_is_inserted_after_first_stop_ending_after_noon() -> None:
         ("l", "13:00", "14:30"),
         ("c", "14:30", "15:30"),
     ]
-    assert [s.is_meal_stop for s in day.stops] == [False, False, True, False]
+    assert [s.meal for s in day.stops] == [None, None, MealType.LUNCH, None]
     assert len(day.legs) == 3
 
 
@@ -305,7 +305,7 @@ def test_lunch_is_skipped_when_no_stop_ends_at_lunch_time(
 ) -> None:
     day = schedule_day(vday(stops, lunch=place("l", food=True)), window(*span), Transport.WALKING)
 
-    assert not any(s.is_meal_stop for s in day.stops)
+    assert all(s.meal is None for s in day.stops)
     assert len(day.stops) == len(stops)
     assert day.warnings == []
 

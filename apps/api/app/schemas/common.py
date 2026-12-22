@@ -72,6 +72,13 @@ class Transport(StrEnum):
     DRIVING = "driving"
 
 
+class MealType(StrEnum):
+    """Which meal a meal stop is. Dinner comes with #65 / #66; breakfast is not planned."""
+
+    LUNCH = "lunch"
+    DINNER = "dinner"
+
+
 class LegSource(StrEnum):
     """Where a travel estimate comes from."""
 

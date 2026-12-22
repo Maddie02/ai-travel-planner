@@ -60,8 +60,8 @@ class AIPlannerProvider(ABC):
 ## Generation Flow
 
 1. **Resolve city** from `city_id` (Geoapify Place Details). Not found → `404 city_not_found`.
-2. **Compute day windows** per `TRIP_WIZARD_SPEC.md` (09:00–19:00 default; 60 min after arrival; 90 min before departure).
-3. **Understand special requests** (only if `special_requests` is set): one small LLM call extracts named places ("Prado" → "Prado Museum") and place types (`beach`, `park`, `market`, `viewpoint`, `museum`). Named places are geocoded inside the city (only real places with confidence ≥ 0.8; "Prado" alone, a town, is rejected); for each place type the top 3 places are fetched. These candidates are marked `requested_for` and listed first; the LLM must include at least one per request.
+2. **Compute day windows** per `TRIP_WIZARD_SPEC.md` (09:00–19:00 default; 60 min after arrival; 90 min before departure). If **no** day has any time (e.g. a one-day trip arriving in the evening), return `200` with the empty days and their warnings right away: no candidates, no LLM call.
+3. **Understand special requests** (only if `special_requests` is set): one small LLM call extracts named places ("Prado" → "Prado Museum") and place types (`beach`, `park`, `market`, `viewpoint`, `museum`). Named places are geocoded inside the city (only real places with confidence ≥ 0.8; "Prado" alone, a town, is rejected); for each place type the top 3 places are fetched. These candidates are marked `requested_for` and listed first; the LLM must include at least one per request. If this call fails (busy, timeout, unreadable answer), continue without extracted places and add a trip warning; the text is still passed to the main LLM call as a preference. A missing or rejected key still fails with `configuration_error`.
 4. **Fetch candidates** from Geoapify Places, limited to the city (`filter=place:<city_id>`), named places only:
    - Per interest, one call **per category** returns a pool (60 places; 150 for sparse categories such as museums and heritage), because Geoapify sorts by distance only and famous landmarks can be far down (Prado: #26 of Madrid museums; Fushimi Inari: #133 of Kyoto heritage).
    - The pool is **ranked by importance**: a Wikidata link (+10), name translations (up to +5), memorials such as statues (−8), distance to the center (−0.3 per km). Verified on Madrid, Kyoto, Lisbon, and Bari: the top of each list is the city's real highlights.
@@ -81,7 +81,7 @@ class AIPlannerProvider(ABC):
    - If **no** valid stop remains in the whole trip, or the answer is unreadable, the LLM is asked **once** more; a second failure → `502 llm_invalid_output`. Busy, timeout, and key errors are not retried.
 7. **Plan each day** (order, lunch; see Scheduling below).
 8. **Route each day** (all planned stops; usually one Geoapify Routing call per day) → per-leg duration/distance + geometry, then **fit** the day into its window with the real times.
-9. **Assemble the response** with provider IDs, coordinates, times, warnings.
+9. **Assemble the response** with provider IDs, coordinates, times, warnings. Address, opening hours, and website come from the candidate data; `description` is the LLM's reason ("Lunch break near your stops." for lunch); `order` counts all visits including lunch. Day-level problems (too-short window, dropped stops, routing fallback) are day `warnings`; selection and special-request problems are trip `warnings`. The opening-hours warning is added only if at least one visit has opening hours. Step durations are logged (no keys, prompts, or user text).
 
 ### Interest → Geoapify category mapping (initial)
 
@@ -209,7 +209,7 @@ Field rules: see `TRIP_WIZARD_SPEC.md`.
           "place_id": "example-poi-id-1",
           "name": "Example Museum",
           "category": "culture",
-          "is_meal_stop": false,
+          "meal": null,
           "latitude": 38.71,
           "longitude": -9.13,
           "address": "Example Street 1, Lisbon",
@@ -225,7 +225,7 @@ Field rules: see `TRIP_WIZARD_SPEC.md`.
           "place_id": "example-poi-id-2",
           "name": "Example Viewpoint",
           "category": "history",
-          "is_meal_stop": false,
+          "meal": null,
           "latitude": 38.712,
           "longitude": -9.131,
           "address": null,
@@ -269,7 +269,7 @@ All IDs, coordinates, and times above are **illustrative only**.
 - `window_start` / `window_end`: the planning window actually used (shows the user the assumption).
 - `order`: 1-based; matches the numbered map marker.
 - `category`: one of the interest values or `other`.
-- `is_meal_stop`: `true` for the inserted lunch stop.
+- `meal`: `"lunch"` for the inserted lunch stop, otherwise `null`. `"dinner"` is reserved for a later version.
 - `address`, `opening_hours`, `website`: `null` when the provider has no data. `opening_hours` is raw, unverified provider text; FE shows "Hours (unverified)" or "Hours unknown".
 - External link: FE builds an "Open in map" link from the coordinates; `website` is shown additionally when present.
 - `travel_legs`: `visits.length - 1` items, in order. `mode` is how the leg is travelled: the user's transport choice, or `walking` for short hops (see Scheduling); `source` is `routing` or `straight_line` (fallback estimate). All values are estimates.

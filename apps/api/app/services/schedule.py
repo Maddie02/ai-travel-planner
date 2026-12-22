@@ -34,7 +34,7 @@ from datetime import date, timedelta
 
 from pydantic import BaseModel
 
-from app.schemas.common import Budget, LegSource, Pace, Transport
+from app.schemas.common import Budget, LegSource, MealType, Pace, Transport
 from app.services.ai.base import PlanCandidate
 from app.services.ai.validation import ValidatedDay, ValidatedSelection
 from app.services.geo import estimate_travel, haversine_km
@@ -215,7 +215,7 @@ class ScheduledStop(BaseModel):
 
     candidate: PlanCandidate  # The real place (Geoapify); full details are looked up in #42.
     reason: str  # The LLM's "why this fits you" sentence, shown as the description.
-    is_meal_stop: bool  # True for lunch. Becomes `meal: "lunch"` in the response (#42).
+    meal: MealType | None  # Set for the lunch stop; None for sightseeing stops.
     duration_minutes: int  # Visit length, rounded up to a slot.
     start: int = 0
     end: int = 0
@@ -357,7 +357,7 @@ def plan_day(
             ScheduledStop(
                 candidate=stop.candidate,
                 reason=stop.reason,
-                is_meal_stop=False,
+                meal=None,
                 duration_minutes=ceil_slot(stop.duration_minutes),
             )
             for stop in day.stops
@@ -482,7 +482,7 @@ def _with_lunch(
     meal = ScheduledStop(
         candidate=lunch,
         reason="Lunch break near your stops.",
-        is_meal_stop=True,
+        meal=MealType.LUNCH,
         duration_minutes=ceil_slot(duration),
     )
     legs = [_estimated_leg(a, b, transport) for a, b in zip(stops, stops[1:], strict=False)]
@@ -534,7 +534,7 @@ def _fit(
         timed.append(stop.model_copy(update={"start": start, "end": end}))
         current = end
 
-    dropped = [stop.candidate.name for stop in stops[len(timed) :] if not stop.is_meal_stop]
+    dropped = [stop.candidate.name for stop in stops[len(timed) :] if stop.meal is None]
     warnings = []
 
     if dropped:

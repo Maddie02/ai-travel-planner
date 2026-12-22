@@ -2,6 +2,7 @@ from typing import Any
 
 from fastapi import APIRouter
 
+from app.api.deps import GeoapifyDep, PlannerDep
 from app.schemas.error import ErrorResponse
 from app.schemas.itinerary import GenerateTripRequest, GenerateTripResponse
 from app.services.planner import generate_trip
@@ -24,6 +25,8 @@ ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
 
 
 @router.post("/generate", response_model=GenerateTripResponse, responses=ERROR_RESPONSES)
-def generate_itinerary(request: GenerateTripRequest) -> GenerateTripResponse:
+async def generate_itinerary(
+    request: GenerateTripRequest, geoapify: GeoapifyDep, planner: PlannerDep
+) -> GenerateTripResponse:
     """Generate a day-by-day itinerary for a single city (1–5 days)."""
-    return generate_trip(request)
+    return await generate_trip(request, geoapify, planner)
